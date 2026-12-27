@@ -34,7 +34,7 @@ compose.desktop {
                 iconFile.set(project.file("src/main/resources/icon.png"))
             }
             windows {
-                iconFile.set(project.file("src/main/resources/icon.png"))
+                iconFile.set(project.file("src/main/resources/icon.ico"))
                 menuGroup = "QuestPilot"
                 shortcut = true
                 perUserInstall = true
