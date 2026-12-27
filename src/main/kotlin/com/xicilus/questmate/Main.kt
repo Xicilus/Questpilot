@@ -4,6 +4,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -46,7 +47,8 @@ fun main() {
         Window(
             onCloseRequest = ::exitApplication,
             title = "QuestPilot",
-            state = windowState
+            state = windowState,
+            icon = painterResource("icon.png")
         ) {
             LaunchedEffect(Unit) {
                 // Keep the saved log on disk in step with what the run produced (every 30 s).

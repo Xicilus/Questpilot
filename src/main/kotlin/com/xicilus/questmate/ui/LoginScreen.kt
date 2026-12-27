@@ -90,8 +90,9 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
         while (true) {
             delay(1000)
             val w = web ?: continue
+            if (!w.ready) continue // FX thread not up yet (or dead) — don't block the UI on it
             w.injectGatewayBlock()
-            if (w.progress >= 100) pageReady = true
+            if (w.progress >= 100 || isLoggedInUrl(w.url)) pageReady = true
             if (!isLoggedInUrl(w.url) || w.failed != null) {
                 signedIn = false
                 continue

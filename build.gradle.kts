@@ -68,7 +68,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
 
-    listOf("javafx-base", "javafx-graphics", "javafx-controls", "javafx-web", "javafx-swing").forEach {
+    listOf("javafx-base", "javafx-graphics", "javafx-controls", "javafx-media", "javafx-web", "javafx-swing").forEach {
         implementation("org.openjfx:$it:$javafxVersion:$javafxPlatform")
     }
 }
