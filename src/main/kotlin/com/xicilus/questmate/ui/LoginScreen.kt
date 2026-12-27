@@ -1,0 +1,407 @@
+﻿package com.xicilus.questmate.ui
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import com.xicilus.questmate.DesktopViewModel
+import kotlinx.coroutines.delay
+
+private fun isLoggedInUrl(url: String): Boolean {
+    val path = runCatching { java.net.URI(url).path }.getOrNull().orEmpty()
+    return path.startsWith("/channels") || path.startsWith("/app") || path.startsWith("/library")
+}
+
+@Composable
+fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val accepted by vm.disclaimerAccepted.collectAsState()
+    var paste by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var web by remember { mutableStateOf<DiscordWebView?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var signedIn by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var pageReady by remember { mutableStateOf(false) }
+
+    // Once the user is past the login page, ask it for the token. The heavy /app boot can keep the
+    // load worker busy long after the session (and its token) already exists, so don't wait for 100%.
+    LaunchedEffect(accepted, paste) {
+        if (!accepted || paste) return@LaunchedEffect
+        var lastTried = ""
+        while (true) {
+            delay(1000)
+            val w = web ?: continue
+            w.injectGatewayBlock()
+            if (w.progress >= 100) pageReady = true
+            if (!isLoggedInUrl(w.url) || w.failed != null) {
+                signedIn = false
+                continue
+            }
+            signedIn = true
+            if (checking) continue
+            val token = w.readToken()
+            if (token.length > 20 && token != lastTried) {
+                lastTried = token
+                checking = true
+                w.destroy() // end the web session before our own gateway connects
+                vm.signIn(token) { problem ->
+                    checking = false
+                    if (problem == null) {
+                        onClose()
+                    } else {
+                        error = problem
+                    }
+                }
+            }
+        }
+    }
+
+    Surface(Modifier.fillMaxSize(), color = cs.background, contentColor = cs.onBackground) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Close") }
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(DiscordGradientMark, contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(18.dp))
+                        HSpace(6)
+                        Text("Connect Discord", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(
+                        if (paste) "Paste a token" else "Sign in on Discord's own page",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                if (!paste) {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }, enabled = accepted) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Back") },
+                                enabled = web?.canGoBack() == true,
+                                onClick = { menuOpen = false; web?.history(-1) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Forward") },
+                                enabled = web?.canGoForward() == true,
+                                onClick = { menuOpen = false; web?.history(1) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Reload") },
+                                enabled = web != null,
+                                onClick = { menuOpen = false; error = null; web?.reload() }
+                            )
+                        }
+                    }
+                }
+            }
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !paste, onClick = { paste = false }, label = { Text("Sign in") })
+                FilterChip(selected = paste, onClick = { paste = true }, label = { Text("Paste token") })
+            }
+
+            if (paste) {
+                PasteToken(vm, enabled = accepted, onDone = onClose)
+            } else {
+                val w = remember { DiscordWebView().also { web = it } }
+                UrlBar(w.url)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = LocalExtra.current.success,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    HSpace(6)
+                    Text(
+                        "Discord's official page — your password goes only to Discord, never to QuestPilot",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                Box(Modifier.fillMaxWidth().height(3.dp).padding(horizontal = 16.dp)) {
+                    if (w.progress in 1..99) {
+                        LinearProgressIndicator(progress = { w.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxSize()) {
+                    if (accepted) {
+                        SwingPanel(factory = { w.panel }, modifier = Modifier.fillMaxSize())
+                    }
+                    if (!pageReady && w.failed == null) {
+                        DiscordLoading(w.progress)
+                    }
+                    w.failed?.let { msg ->
+                        Column(
+                            Modifier.fillMaxSize().background(cs.background).padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("Page didn't load", style = MaterialTheme.typography.titleMedium)
+                            Text(msg, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Button(
+                                onClick = { w.reload() },
+                                modifier = Modifier.padding(top = 16.dp)
+                            ) { Text("Retry") }
+                        }
+                    }
+                }
+                Text(
+                    error ?: when {
+                        checking -> "Checking your sign-in…"
+                        signedIn -> "Signed in. Finishing up, this closes by itself. Please wait."
+                        else -> "Log in as usual. This closes by itself when it's done."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (error != null) cs.error else cs.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
+        }
+    }
+
+    if (!accepted) {
+        DisclaimerDialog(onProceed = { vm.acceptDisclaimer() }, onExit = onClose)
+    }
+}
+
+/** Read-only address bar: lock + host (bold) + path. Query strings are hidden. */
+@Composable
+private fun UrlBar(url: String) {
+    val cs = MaterialTheme.colorScheme
+    val extra = LocalExtra.current
+    val uri = remember(url) { runCatching { java.net.URI(url) }.getOrNull() }
+    val host = uri?.host.orEmpty()
+    val secure = uri?.scheme == "https"
+    val path = uri?.path.orEmpty().let { if (it == "/") "" else it }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(cs.surfaceVariant)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            if (secure || url.isEmpty()) Icons.Default.Lock else Icons.Default.Warning,
+            contentDescription = if (secure) "Secure connection" else "Not secure",
+            tint = if (secure || url.isEmpty()) extra.success else extra.warning,
+            modifier = Modifier.size(16.dp)
+        )
+        HSpace(8)
+        Text(
+            if (host.isEmpty()) {
+                buildAnnotatedString { withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("Loading…") } }
+            } else {
+                buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = cs.onSurface)) { append(host) }
+                    withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append(path) }
+                }
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** Branded wait screen shown over the WebView while Discord's page is still loading. */
+@Composable
+private fun DiscordLoading(progress: Int) {
+    val cs = MaterialTheme.colorScheme
+    val transition = rememberInfiniteTransition(label = "discordLoading")
+    val pulse by transition.animateFloat(
+        initialValue = 0.82f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "pulse"
+    )
+    val glow by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(1400), RepeatMode.Reverse),
+        label = "glow"
+    )
+    Box(Modifier.fillMaxSize().background(cs.background)) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(DiscordBlurple.copy(alpha = 0.16f), Color.Transparent),
+                    center = Offset(size.width / 2f, size.height * 0.3f),
+                    radius = size.minDimension * 0.95f
+                )
+            )
+        }
+        Column(
+            Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                DiscordGradientMark,
+                contentDescription = null,
+                tint = Color.Unspecified,
+                modifier = Modifier.size(88.dp).graphicsLayer {
+                    scaleX = pulse
+                    scaleY = pulse
+                    alpha = glow
+                }
+            )
+            VSpace(20)
+            Text(
+                "Discord login is loading",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            VSpace(6)
+            Text(
+                if (progress > 0) "First load can take a moment · $progress%" else "First load can take a moment",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun PasteToken(vm: DesktopViewModel, enabled: Boolean, onDone: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    var token by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(
+            "Paste the token of the account you want to use. It is checked with Discord, then stored encrypted on this device. " +
+                "It is only ever sent to Discord's servers — nowhere else.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant
+        )
+        VSpace(12)
+        OutlinedTextField(
+            value = token,
+            onValueChange = {
+                token = it
+                error = null
+            },
+            label = { Text("Token") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            isError = error != null,
+            supportingText = error?.let { { Text(it) } },
+            modifier = Modifier.fillMaxWidth()
+        )
+        VSpace(12)
+        Button(
+            onClick = {
+                busy = true
+                vm.signIn(token) { problem ->
+                    busy = false
+                    if (problem == null) onDone() else error = problem
+                }
+            },
+            enabled = enabled && token.isNotBlank() && !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            shape = RoundedCornerShape(14.dp)
+        ) { Text(if (busy) "Checking…" else "Connect") }
+    }
+}
+
+@Composable
+private fun DisclaimerDialog(onProceed: () -> Unit, onExit: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val points = listOf(
+        "Unofficial app" to "QuestPilot is an independent, open-source project. It is not affiliated with, " +
+            "endorsed by or sponsored by Discord Inc.",
+        "Use at your own risk" to "Automating quests may go against Discord's Terms of Service. Discord can " +
+            "restrict or ban accounts at its discretion, and you are solely responsible for what happens to yours.",
+        "Your sign-in" to "You sign in on Discord's own page, or paste a token. The session token is kept " +
+            "encrypted on this device and sent only to Discord's servers. Never share it with anyone.",
+        "No warranty" to "Provided “as is” under the GNU GPL v3, without any warranty. It can stop working at " +
+            "any time if Discord changes."
+    )
+    AlertDialog(
+        onDismissRequest = onExit,
+        title = { Text("Before you continue") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                points.forEach { (head, body) ->
+                    Column {
+                        Text(head, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(body, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onProceed) { Text("I understand, continue") } },
+        dismissButton = { TextButton(onClick = onExit) { Text("Exit") } }
+    )
+}

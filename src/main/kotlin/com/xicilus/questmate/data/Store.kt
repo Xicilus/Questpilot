@@ -1,0 +1,281 @@
+﻿package com.xicilus.questmate.data
+
+import com.xicilus.questmate.core.Redactor
+import com.xicilus.questmate.core.RunBus
+import com.xicilus.questmate.core.UpdateInfo
+import java.io.File
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+
+/**
+ * All persistence, in the user's config directory (`%APPDATA%\QuestMate` on Windows, `~/.questmate`
+ * elsewhere): `prefs.json` for settings/history, `secrets.bin` (AES-256-GCM) for the token, webhook
+ * URL and qos_token, and `run.log` for the log.
+ */
+class Store(dir: File? = null) {
+    private val dir: File = dir ?: defaultDir()
+    private val prefsFile = File(dir, "prefs.json")
+    private val secretsFile = File(dir, "secrets.bin")
+    private val logFile = File(dir, "run.log")
+
+    private val prefs = loadPrefs()
+    private val secrets = loadSecrets()
+
+    private val _settings = MutableStateFlow(loadSettings())
+    private val _profile = MutableStateFlow(loadProfile())
+    private val _history = MutableStateFlow(QuestRecord.listFromJson(prefs.optString("history").takeIf { it.isNotEmpty() }))
+    private val _disclaimerAccepted = MutableStateFlow(prefs.optBoolean("disclaimer", false))
+    private val _hasWebhook = MutableStateFlow(secrets.optString("webhook").isNotEmpty())
+
+    val settings: StateFlow<Settings> = _settings.asStateFlow()
+    val profile: StateFlow<Profile?> = _profile.asStateFlow()
+    val history: StateFlow<List<QuestRecord>> = _history.asStateFlow()
+    val disclaimerAccepted: StateFlow<Boolean> = _disclaimerAccepted.asStateFlow()
+    val hasWebhook: StateFlow<Boolean> = _hasWebhook.asStateFlow()
+
+    init {
+        RunBus.verbose = _settings.value.verboseLog
+        Redactor.register(secrets.optString("token").takeIf { it.isNotEmpty() })
+        Redactor.register(secrets.optString("webhook").takeIf { it.isNotEmpty() })
+        Redactor.register(secrets.optString("qos_token").takeIf { it.isNotEmpty() })
+    }
+
+    val savedLog: List<String>
+        get() {
+            val text = runCatching { if (logFile.exists()) logFile.readText() else null }.getOrNull()
+                ?: prefs.optString("log", "")
+            return text.split('\n').filter { it.isNotBlank() }
+        }
+
+    // ── Preferences file ────────────────────────────────────────────────────
+    private fun loadPrefs(): JSONObject {
+        return runCatching {
+            if (prefsFile.exists()) JSONObject(prefsFile.readText()) else JSONObject()
+        }.getOrDefault(JSONObject())
+    }
+
+    private fun savePrefs() {
+        runCatching {
+            dir.mkdirs()
+            prefsFile.writeText(prefs.toString(2))
+        }
+    }
+
+    private fun put(key: String, value: Any?) {
+        if (value == null) prefs.remove(key) else prefs.put(key, value)
+        savePrefs()
+    }
+
+    // ── Secrets file (AES-256-GCM, key kept next to it) ─────────────────────
+    private fun loadSecrets(): JSONObject {
+        return runCatching {
+            val raw = secretsFile.readBytes()
+            val key = loadKey()
+            val iv = raw.copyOfRange(0, 12)
+            val ct = raw.copyOfRange(12, raw.size)
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+            JSONObject(String(c.doFinal(ct), Charsets.UTF_8))
+        }.getOrDefault(JSONObject())
+    }
+
+    private fun saveSecrets() {
+        runCatching {
+            dir.mkdirs()
+            val key = loadKey()
+            val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+            val ct = c.doFinal(secrets.toString().toByteArray(Charsets.UTF_8))
+            secretsFile.writeBytes(iv + ct)
+        }
+    }
+
+    private fun loadKey(): ByteArray {
+        val keyFile = File(dir, "secrets.key")
+        if (keyFile.exists()) return keyFile.readBytes()
+        val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        dir.mkdirs()
+        keyFile.writeBytes(key)
+        return key
+    }
+
+    private fun secret(key: String): String? = secrets.optString(key).takeIf { it.isNotEmpty() }
+
+    private fun setSecret(key: String, value: String?) {
+        Redactor.register(value)
+        if (value.isNullOrEmpty()) secrets.remove(key) else secrets.put(key, value)
+        saveSecrets()
+    }
+
+    // ── Settings ────────────────────────────────────────────────────────────
+    private fun loadSettings(): Settings {
+        val d = Settings()
+        fun bool(k: String, def: Boolean) = if (prefs.has(k)) prefs.optBoolean(k) else def
+        fun int(k: String, def: Int) = if (prefs.has(k)) prefs.optInt(k) else def
+        fun str(k: String) = prefs.optString(k, "").takeIf { it.isNotEmpty() }
+        return Settings(
+            theme = runCatching { ThemeMode.valueOf(str("theme") ?: d.theme.name) }.getOrDefault(d.theme),
+            autoRun = bool("autoRun", d.autoRun),
+            intervalHours = int("intervalHours", d.intervalHours).takeIf { it in RunInterval.OPTIONS } ?: d.intervalHours,
+            orbsOnly = bool("orbsOnly", d.orbsOnly),
+            notify = bool("notify", d.notify),
+            checkUpdates = bool("checkUpdates", d.checkUpdates),
+            verboseLog = bool("verboseLog", d.verboseLog)
+        )
+    }
+
+    fun saveSettings(s: Settings) {
+        _settings.value = s
+        put("theme", s.theme.name)
+        put("autoRun", s.autoRun)
+        put("intervalHours", s.intervalHours)
+        put("orbsOnly", s.orbsOnly)
+        put("notify", s.notify)
+        put("checkUpdates", s.checkUpdates)
+        put("verboseLog", s.verboseLog)
+        RunBus.verbose = s.verboseLog
+    }
+
+    // ── Account ─────────────────────────────────────────────────────────────
+    private fun loadProfile(): Profile? {
+        val id = prefs.optString("profile_id").takeIf { it.isNotEmpty() } ?: return null
+        val name = prefs.optString("profile_name").takeIf { it.isNotBlank() && it != "null" } ?: id
+        return Profile(id, name)
+    }
+
+    val token: String? get() = secret("token")
+
+    /** The last qos_token Discord sent in READY; belongs to the signed-in account only. */
+    var qosToken: String?
+        get() = secret("qos_token")
+        set(v) = setSecret("qos_token", v)
+
+    /** The installation_id Discord issued to this install; kept across sign-outs. */
+    var installationId: String?
+        get() = prefs.optString("installation_id").takeIf { it.isNotEmpty() }
+        set(v) = put("installation_id", v?.takeIf { it.isNotEmpty() })
+
+    fun saveAccount(token: String, profile: Profile) {
+        Redactor.register(token)
+        setSecret("token", token)
+        setSecret("qos_token", null)
+        put("profile_id", profile.id)
+        put("profile_name", profile.username)
+        _profile.value = profile
+    }
+
+    /** The token was refused by Discord (changed password, logged out everywhere...): ask for a new sign-in. */
+    fun clearToken() {
+        setSecret("token", null)
+        setSecret("qos_token", null)
+        prefs.remove("profile_id")
+        prefs.remove("profile_name")
+        savePrefs()
+        _profile.value = null
+    }
+
+    // ── Disclaimer ──────────────────────────────────────────────────────────
+    fun acceptDisclaimer() {
+        put("disclaimer", true)
+        _disclaimerAccepted.value = true
+    }
+
+    // ── Webhook (secret: never shown again, never logged) ───────────────────
+    fun webhook(): String? = secret("webhook")
+
+    fun setWebhook(url: String) {
+        setSecret("webhook", url)
+        _hasWebhook.value = true
+    }
+
+    fun removeWebhook() {
+        setSecret("webhook", null)
+        _hasWebhook.value = false
+    }
+
+    // ── History & log ───────────────────────────────────────────────────────
+    fun addRecord(r: QuestRecord) {
+        val next = (listOf(r) + _history.value).take(60)
+        _history.value = next
+        put("history", QuestRecord.listToJson(next))
+    }
+
+    fun clearHistory() {
+        _history.value = emptyList()
+        prefs.remove("history")
+        savePrefs()
+    }
+
+    fun saveLog(lines: List<String>) {
+        runCatching { logFile.writeText(lines.takeLast(RunBus.MAX_LINES).joinToString("\n")) }
+        prefs.remove("log")
+        savePrefs()
+    }
+
+    // ── Client config & device profile (see ClientConfig, DeviceProfile) ────
+    val clientConfig: String? get() = prefs.optString("client_config").takeIf { it.isNotEmpty() }
+    val clientConfigCheckedAt: Long get() = prefs.optLong("client_config_checked", 0L)
+
+    fun saveClientConfig(text: String) = put("client_config", text)
+
+    fun setClientConfigCheckedAt(t: Long) = put("client_config_checked", t)
+
+    val deviceProfile: String? get() = prefs.optString("device_profile").takeIf { it.isNotEmpty() }
+
+    fun saveDeviceProfile(v: String) = put("device_profile", v)
+
+    // ── Region (Discord's /auth/location-metadata) ──────────────────────────
+    val ipCountry: String? get() = prefs.optString("ip_country").takeIf { it.isNotEmpty() }
+    val ipCountryAt: Long get() = prefs.optLong("ip_country_at", 0L)
+
+    fun setIpCountry(code: String, at: Long) {
+        put("ip_country", code)
+        put("ip_country_at", at)
+    }
+
+    // ── Updates ─────────────────────────────────────────────────────────────
+    val lastUpdateCheck: Long get() = prefs.optLong("update_checked", 0L)
+    fun setLastUpdateCheck(t: Long) = put("update_checked", t)
+
+    /** The newer release found by the last check, if any. */
+    val updateInfo: UpdateInfo?
+        get() {
+            val v = prefs.optString("update_ver").takeIf { it.isNotEmpty() } ?: return null
+            val u = prefs.optString("update_url").takeIf { it.isNotEmpty() } ?: return null
+            return UpdateInfo(v, u, prefs.optLong("update_size", 0L))
+        }
+
+    fun setUpdateInfo(i: UpdateInfo?) {
+        if (i == null) {
+            prefs.remove("update_ver")
+            prefs.remove("update_url")
+            prefs.remove("update_size")
+            savePrefs()
+        } else {
+            put("update_ver", i.version)
+            put("update_url", i.url)
+            put("update_size", i.size)
+        }
+    }
+
+    /** When the last quest run finished (epoch ms); the automatic schedule counts from here. */
+    var lastRunAt: Long
+        get() = prefs.optLong("last_run_at", 0L)
+        set(v) = put("last_run_at", v)
+
+    companion object {
+        fun defaultDir(): File {
+            val base = System.getenv("APPDATA")?.let { File(it) }
+                ?: System.getProperty("user.home")?.let { File(it, ".questmate") }
+                ?: File(System.getProperty("java.io.tmpdir"), "questmate")
+            return File(base, "QuestMate")
+        }
+    }
+}
