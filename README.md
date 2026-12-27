@@ -7,7 +7,7 @@ QuestPilot is a desktop port of the idea behind [Quest Mate](https://github.com/
 ## Credits
 
 - **Idea & original app:** [mineygg](https://github.com/mineygg/quest-mate) — Quest Mate for Android
-- **Desktop port:** [xicilus](https://github.com/xicilus) with help of [Devin](https://devin.ai) AI
+- **Desktop port:** [xicilus](https://github.com/xicilus)
 
 > **Unofficial.** Not affiliated with, endorsed by, or sponsored by Discord Inc. Use at your own risk — automating quests may violate Discord's Terms of Service and can get accounts flagged. Prefer a small/burner account.
 
