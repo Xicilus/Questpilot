@@ -90,20 +90,24 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
         while (true) {
             delay(1000)
             val w = web ?: continue
-            if (!w.ready) continue // FX thread not up yet (or dead) — don't block the UI on it
+            if (!w.ready) continue // CEF not up yet — don't block the UI on it
+            w.ensureLoginPage()
             w.injectGatewayBlock()
-            if (w.progress >= 100 || isLoggedInUrl(w.url)) pageReady = true
+            // Reveal the page as soon as Chromium shows anything real — Discord's SPA keeps the load
+            // worker busy long after it's already interactive, so don't wait for 100%.
+            if (w.progress >= 100 || (w.component != null && w.url.startsWith("http"))) pageReady = true
             if (!isLoggedInUrl(w.url) || w.failed != null) {
                 signedIn = false
                 continue
             }
             signedIn = true
             if (checking) continue
+            w.requestToken() // asks the page to park its token in the title; read back below
             val token = w.readToken()
             if (token.length > 20 && token != lastTried) {
                 lastTried = token
                 checking = true
-                w.destroy() // end the web session before our own gateway connects
+                w.unload() // end the web session (page gone) before our own gateway connects
                 vm.signIn(token) { problem ->
                     checking = false
                     if (problem == null) {
@@ -165,7 +169,7 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
             if (paste) {
                 PasteToken(vm, enabled = accepted, onDone = onClose)
             } else {
-                val w = remember { DiscordWebView().also { web = it } }
+                val w = remember { DiscordWebView.obtain().also { web = it } }
                 UrlBar(w.url)
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
@@ -190,8 +194,9 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
-                    if (accepted) {
-                        SwingPanel(factory = { w.panel }, modifier = Modifier.fillMaxSize())
+                    val comp = w.component
+                    if (accepted && comp != null) {
+                        SwingPanel(factory = { comp }, modifier = Modifier.fillMaxSize())
                     }
                     if (!pageReady && w.failed == null) {
                         DiscordLoading(w.progress)

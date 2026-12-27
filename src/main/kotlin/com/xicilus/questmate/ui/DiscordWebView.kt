@@ -4,23 +4,34 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import javafx.application.Platform
-import javafx.concurrent.Worker
-import javafx.embed.swing.JFXPanel
-import javafx.scene.web.WebEngine
-import javafx.scene.web.WebView
+import java.io.File
+import kotlin.concurrent.thread
+import me.friwi.jcefmaven.CefAppBuilder
+import org.cef.CefApp
+import org.cef.CefClient
+import org.cef.browser.CefBrowser
+import org.cef.browser.CefFrame
+import org.cef.handler.CefDisplayHandlerAdapter
+import org.cef.handler.CefLoadHandler
+import org.cef.handler.CefLoadHandlerAdapter
+import org.cef.network.CefRequest
 
 /**
- * The sign-in browser: Discord's own login page inside an embedded JavaFX WebView (WebKit), shown in the
- * window through a Swing panel. The token is read from the page with [TOKEN_JS] once the user is past
- * the login screen; it goes straight to the store and nowhere else.
+ * The sign-in browser: Discord's own login page inside an embedded Chromium (JCEF), shown in the
+ * window through a Swing panel. Real Chrome engine — Discord's page loads fast. The token is read
+ * from the page once the user is past the login screen; it goes straight to the store and nowhere else.
+ *
+ * The underlying CefApp/CefClient are shared for the whole app run — CEF can only be initialized
+ * once per process, so every DiscordWebView opens a new browser on the same client.
  */
 class DiscordWebView {
-    val panel = JFXPanel()
+    /** The Chromium component to embed; null until the browser is up (shows the loading screen meanwhile). */
+    var component by mutableStateOf<java.awt.Component?>(null)
+        private set
 
-    @Volatile private var engine: WebEngine? = null
+    @Volatile private var browser: CefBrowser? = null
+    @Volatile private var closed = false
+    @Volatile private var pageTitle = ""
 
     var url by mutableStateOf("")
         private set
@@ -32,58 +43,86 @@ class DiscordWebView {
         private set
 
     init {
-        Platform.runLater {
-            val wv = WebView()
-            panel.scene = javafx.scene.Scene(javafx.scene.layout.BorderPane().apply { center = wv })
-            val e = wv.engine
-            engine = e
-
-            e.locationProperty().addListener { _, _, v -> url = v.orEmpty(); log("loc=$v") }
-            e.loadWorker.stateProperty().addListener { _, _, st ->
-                when (st) {
-                    Worker.State.SUCCEEDED -> progress = 100
-                    Worker.State.FAILED -> {
-                        progress = 0
-                        failed = "The site answered an error"
+        // CEF init is heavy — never on the UI thread.
+        thread(name = "cef-init", isDaemon = true) {
+            try {
+                val (app, client) = sharedClient()
+                client.addDisplayHandler(object : CefDisplayHandlerAdapter() {
+                    override fun onAddressChange(browser: CefBrowser, frame: CefFrame, url: String) {
+                        if (frame.isMain && browser === this@DiscordWebView.browser) this@DiscordWebView.url = url
                     }
-                    else -> progress = (e.loadWorker.progress * 100).toInt().coerceIn(0, 99)
-                }
-                log("load=$st progress=${e.loadWorker.progress} ex=${e.loadWorker.exception}")
+
+                    override fun onTitleChange(browser: CefBrowser, title: String) {
+                        if (browser === this@DiscordWebView.browser) pageTitle = title
+                    }
+                })
+                client.addLoadHandler(object : CefLoadHandlerAdapter() {
+                    override fun onLoadStart(browser: CefBrowser, frame: CefFrame, transitionType: CefRequest.TransitionType) {
+                        if (frame.isMain && browser === this@DiscordWebView.browser) {
+                            this@DiscordWebView.progress = 40
+                            this@DiscordWebView.failed = null
+                        }
+                    }
+
+                    override fun onLoadEnd(browser: CefBrowser, frame: CefFrame, httpStatusCode: Int) {
+                        if (frame.isMain && browser === this@DiscordWebView.browser) this@DiscordWebView.progress = 100
+                    }
+
+                    override fun onLoadingStateChange(browser: CefBrowser, isLoading: Boolean, canGoBack: Boolean, canGoForward: Boolean) {
+                        if (!isLoading && browser === this@DiscordWebView.browser &&
+                            runCatching { browser.mainFrame.isMain }.getOrDefault(false)
+                        ) {
+                            this@DiscordWebView.progress = 100
+                        }
+                    }
+
+                    override fun onLoadError(
+                        browser: CefBrowser,
+                        frame: CefFrame,
+                        errorCode: CefLoadHandler.ErrorCode,
+                        errorText: String,
+                        failedUrl: String
+                    ) {
+                        if (frame.isMain && browser === this@DiscordWebView.browser) {
+                            this@DiscordWebView.progress = 0
+                            this@DiscordWebView.failed = "The site answered an error ($errorText)"
+                        }
+                    }
+                })
+
+                val b = client.createBrowser(LOGIN_URL, false, false)
+                browser = b
+                component = b.uiComponent
+                ready = true
+            } catch (t: Throwable) {
+                failed = "Couldn't start the browser: ${t.message}"
             }
-            e.loadWorker.exceptionProperty().addListener { _, _, t ->
-                if (t != null) { failed = "Couldn't load the page"; log("ex=$t") }
-            }
-            ready = true
-            e.load(LOGIN_URL)
         }
     }
 
-    /** Runs [block] on the JavaFX thread and returns its result (bounded wait). */
-    private fun <T> onFx(block: () -> T): T? {
-        if (Platform.isFxApplicationThread()) return block()
-        val latch = CountDownLatch(1)
-        var result: T? = null
-        var error: Throwable? = null
-        Platform.runLater {
-            try {
-                result = block()
-            } catch (t: Throwable) {
-                error = t
-            } finally {
-                latch.countDown()
-            }
-        }
-        return if (latch.await(10, TimeUnit.SECONDS)) {
-            error?.let { throw it }
-            result
-        } else {
+    /** Runs [block] on the browser and returns its result. */
+    private fun <T> onBrowser(block: (CefBrowser) -> T): T? {
+        val b = browser ?: return null
+        return try {
+            block(b)
+        } catch (t: Throwable) {
             null
         }
     }
 
-    /** The session token the web app is holding, or "" when not signed in yet. */
-    fun readToken(): String =
-        onFx { engine?.executeScript(TOKEN_JS)?.toString()?.trim()?.trim('"').orEmpty() } ?: ""
+    /**
+     * The session token the web app is holding, or "" when not signed in yet. The page can't return
+     * values to Java directly, so the script parks the token in document.title and we read it back.
+     */
+    fun readToken(): String {
+        val title = pageTitle
+        return if (title.startsWith(TITLE_PREFIX)) title.removePrefix(TITLE_PREFIX) else ""
+    }
+
+    /** Asks the page to stash its token into the title (once per call — cheap). */
+    fun requestToken() {
+        onBrowser { it.executeJavaScript(TOKEN_JS, it.url, 0) }
+    }
 
     /**
      * Installs the gateway-WebSocket block in the page. Discord is a single-page app, so a script injected
@@ -91,41 +130,79 @@ class DiscordWebView {
      * its own gateway session (which would fight our quest connection for the same token).
      */
     fun injectGatewayBlock() {
-        onFx {
-            val host = runCatching { java.net.URI(url).host }.getOrNull()
+        onBrowser {
+            val host = runCatching { java.net.URI(it.url).host }.getOrNull()
             if (host == "discord.com" || host?.endsWith(".discord.com") == true) {
-                engine?.executeScript(GATEWAY_BLOCK_JS)
+                it.executeJavaScript(GATEWAY_BLOCK_JS, it.url, 0)
             }
         }
     }
 
-    /** Tears the page down (about:blank) so its gateway socket and session end with it. */
+    /** Navigates to about:blank — ends the Discord page/session without killing the browser. */
+    fun unload() {
+        onBrowser { it.loadURL("about:blank") }
+    }
+
+    /** Self-heal: if the page was unloaded, send it back to the login URL. */
+    fun ensureLoginPage() {
+        if (url.isBlank() || url.startsWith("about:")) {
+            onBrowser { it.loadURL(LOGIN_URL) }
+        }
+    }
+
+    /** Closes just this browser — the shared CEF app stays alive for the next sign-in attempt. */
     fun destroy() {
-        onFx { engine?.load("about:blank") }
+        if (closed) return
+        closed = true
+        onBrowser { it.close(true) }
     }
 
     fun reload() {
         failed = null
-        onFx { engine?.reload() }
+        onBrowser { it.reload() }
     }
 
-    fun history(action: Int): Boolean = // -1 back, +1 forward
-        onFx {
-            val h = engine?.history ?: return@onFx false
-            runCatching {
-                when {
-                    action < 0 && h.currentIndex > 0 -> { h.go(-1); true }
-                    action > 0 -> { h.go(1); true }
-                    else -> false
-                }
-            }.getOrDefault(false)
-        } ?: false
+    fun history(action: Int) { // -1 back, +1 forward
+        onBrowser { if (action < 0) it.goBack() else it.goForward() }
+    }
 
-    fun canGoBack(): Boolean = onFx { (engine?.history?.currentIndex ?: 0) > 0 } ?: false
-    fun canGoForward(): Boolean = onFx { engine?.history != null } ?: false
+    fun canGoBack(): Boolean = onBrowser { it.canGoBack() } ?: false
+    fun canGoForward(): Boolean = onBrowser { it.canGoForward() } ?: false
 
     companion object {
         const val LOGIN_URL = "https://discord.com/login"
+        private const val TITLE_PREFIX = "QM_TOKEN:"
+
+        @Volatile private var sharedApp: CefApp? = null
+        @Volatile private var sharedClient: CefClient? = null
+        private val appLock = Any()
+
+        @Volatile private var instance: DiscordWebView? = null
+
+        /**
+         * One browser for the whole app run — reopening the sign-in screen reuses the live page
+         * instead of creating a new CEF browser (which fails after the first one is closed).
+         */
+        fun obtain(): DiscordWebView {
+            val cur = instance
+            if (cur != null && !cur.closed) return cur
+            return DiscordWebView().also { instance = it }
+        }
+
+        /** CEF initializes once per process — every sign-in browser shares this app+client. */
+        private fun sharedClient(): Pair<CefApp, CefClient> = synchronized(appLock) {
+            if (sharedApp == null) {
+                val installDir = runCatching {
+                    File(System.getenv("LOCALAPPDATA") ?: System.getProperty("java.io.tmpdir"), "QuestPilot/jcef-bundle")
+                }.getOrElse { File(System.getProperty("java.io.tmpdir"), "questpilot-jcef") }
+                val appBuilder = CefAppBuilder()
+                appBuilder.setInstallDir(installDir)
+                appBuilder.cefSettings.windowless_rendering_enabled = false // real OS windowed component
+                sharedApp = appBuilder.build()
+            }
+            if (sharedClient == null) sharedClient = sharedApp!!.createClient()
+            sharedApp!! to sharedClient!!
+        }
 
         private fun log(msg: String) {
             runCatching {
@@ -177,28 +254,31 @@ class DiscordWebView {
 """
 
         /**
-         * Reads the signed-in session's token from Discord's own web app, inside the WebView. The page is only
-         * asked once the user is past the login screen. The token goes straight to the encrypted store.
+         * Reads the signed-in session's token from Discord's web app, then parks it in document.title so
+         * Java can pick it up via [CefDisplayHandlerAdapter.onTitleChange]. Only meaningful past login.
          */
         const val TOKEN_JS = """
 (function () {
   try {
+    if (document.title.indexOf('QM_TOKEN:') === 0) return '';
     var found = '';
     var chunk = window.webpackChunkdiscord_app;
-    if (!chunk) return '';
-    chunk.push([[Symbol()], {}, function (req) {
-      for (var id in req.c) {
-        var e = req.c[id] && req.c[id].exports;
-        if (!e) continue;
-        var cands = [e, e.default, e.Z, e.ZP];
-        for (var i = 0; i < cands.length; i++) {
-          var c = cands[i];
-          if (c && typeof c.getToken === 'function') {
-            try { var t = c.getToken(); if (typeof t === 'string' && t.length > 20) { found = t; return; } } catch (x) {}
+    if (chunk) {
+      chunk.push([[Symbol()], {}, function (req) {
+        for (var id in req.c) {
+          var e = req.c[id] && req.c[id].exports;
+          if (!e) continue;
+          var cands = [e, e.default, e.Z, e.ZP];
+          for (var i = 0; i < cands.length; i++) {
+            var c = cands[i];
+            if (c && typeof c.getToken === 'function') {
+              try { var t = c.getToken(); if (typeof t === 'string' && t.length > 20) { found = t; return; } } catch (x) {}
+            }
           }
         }
-      }
-    }]);
+      }]);
+    }
+    if (found) document.title = 'QM_TOKEN:' + found;
     return found;
   } catch (e) { return ''; }
 })()
