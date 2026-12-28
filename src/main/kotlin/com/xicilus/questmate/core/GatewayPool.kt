@@ -22,6 +22,9 @@ object GatewayPool {
     /** How long an unused connection is kept open. */
     const val LINGER_MS = 120_000L
 
+    /** How long to stop trying gateway sign-in for an account after Discord refuses it twice in a row. */
+    const val GATEWAY_BLOCK_MS = 7L * 24 * 60 * 60 * 1000
+
     // The connection outlives any single run, so it gets a scope of its own.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mutex = Mutex()
@@ -46,6 +49,10 @@ object GatewayPool {
 
     /** The open connection for [token] (reused if it is still active, otherwise a new one) and its user. */
     suspend fun acquire(store: Store, token: String): Pair<Gateway, JSONObject> = mutex.withLock {
+        val pid = store.profile.value?.id
+        if (pid != null && store.gatewayBlockedUntil(pid) > System.currentTimeMillis()) {
+            throw java.io.IOException("Gateway sign-in is paused for this account — Discord refused it recently")
+        }
         idle?.cancel()
         idle = null
         val gateway = current
@@ -66,7 +73,17 @@ object GatewayPool {
             fresh.close()
             store.qosToken = null
             fresh = newGateway(store, token, null)
-            fresh.login()
+            try {
+                fresh.login()
+            } catch (e2: Exception) {
+                if (e2 is java.io.IOException && e2.message?.contains("4004") == true) {
+                    // Discord is refusing this account's identify — each attempt can get the token
+                    // killed, so stop touching the gateway for it. Quests still run over REST.
+                    store.setGatewayBlockedUntil(store.profile.value?.id, System.currentTimeMillis() + GATEWAY_BLOCK_MS)
+                    RunBus.log("Gateway auth refused twice — pausing gateway sign-in for 24h")
+                }
+                throw e2
+            }
         }
         current = fresh
         currentToken = token

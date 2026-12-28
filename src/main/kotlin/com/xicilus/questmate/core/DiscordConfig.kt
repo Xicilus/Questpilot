@@ -122,6 +122,54 @@ object DiscordConfig {
     val timezone: String
         get() = TimeZone.getDefault().id.let { TZ_ALIASES[it] ?: it }
 
+    /** Plain Chrome UA — what discord.com itself sends (no Discord Client / Electron parts). */
+    private val webAgent: String
+        get() = "Mozilla/5.0 (${static.uaPlatform}) AppleWebKit/${static.webkit} (KHTML, like Gecko) " +
+            "Chrome/$chromeVersion Safari/${static.safari}"
+
+    /**
+     * Super-properties of the discord.com web app. Tokens captured from the web sign-in are bound
+     * to the web client — sending desktop properties gets them revoked, so REST calls for web
+     * tokens must look like the web app.
+     */
+    fun webProps(referer: String): JSONObject = JSONObject()
+        .put("os", "Windows")
+        .put("browser", "Chrome")
+        .put("device", "")
+        .put("system_locale", DiscordLocale.current)
+        .put("browser_user_agent", webAgent)
+        .put("browser_version", chromeVersion)
+        .put("os_version", "10")
+        .put("referrer", "$ORIGIN/")
+        .put("referring_domain", "discord.com")
+        .put("referrer_current", referer)
+        .put("referring_domain_current", "discord.com")
+        .put("release_channel", static.releaseChannel)
+        .put("client_launch_id", launchId)
+
+    /** Headers of a fetch() from the discord.com web app. */
+    fun webHeaders(token: String, method: String, referer: String): Map<String, String> {
+        val m = linkedMapOf(
+            "Accept" to "*/*",
+            "Accept-Language" to DiscordLocale.acceptLanguage,
+            "Priority" to static.priority,
+            "Referer" to referer,
+            "sec-ch-ua" to secChUa,
+            "sec-ch-ua-mobile" to "?0",
+            "sec-ch-ua-platform" to "\"${DeviceProfile.CH_PLATFORM}\"",
+            "Sec-Fetch-Dest" to "empty",
+            "Sec-Fetch-Mode" to "cors",
+            "Sec-Fetch-Site" to "same-origin",
+            "User-Agent" to webAgent,
+            "X-Debug-Options" to static.debugOptions,
+            "X-Discord-Locale" to DiscordLocale.current,
+            "X-Discord-Timezone" to timezone,
+            "X-Super-Properties" to Base64.getEncoder().encodeToString(webProps(referer).toString().toByteArray(Charsets.UTF_8))
+        )
+        if (!method.equals("GET", ignoreCase = true)) m["Origin"] = ORIGIN
+        return m + ("Authorization" to token)
+    }
+
     /**
      * Headers of a same-origin fetch() from the desktop client. Accept-Encoding is added in [Http.api].
      * Origin is only sent on non-GET requests and Content-Type only with a body, like Chromium does.

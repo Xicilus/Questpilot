@@ -58,7 +58,7 @@ class DesktopViewModel(val store: Store) {
         }
         scope.launch {
             try {
-                val me = DiscordApi(token, InstallationId.get(store, token)).me()
+                val me = DiscordApi(token, InstallationId.get(store, token), webClient = true).me()
                 if (me == null) {
                     done("Discord didn't answer.")
                 } else {

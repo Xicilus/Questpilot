@@ -92,7 +92,8 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
             val w = web ?: continue
             if (!w.ready) continue // CEF not up yet — don't block the UI on it
             w.ensureLoginPage()
-            w.injectGatewayBlock()
+            // Keep the page alive as a real Discord session — Discord now revokes tokens whose
+            // issuing web session goes away, so the page must NOT be unloaded or gateway-blocked.
             // Reveal the page as soon as Chromium shows anything real — Discord's SPA keeps the load
             // worker busy long after it's already interactive, so don't wait for 100%.
             if (w.progress >= 100 || (w.component != null && w.url.startsWith("http"))) pageReady = true
@@ -107,7 +108,7 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
             if (token.length > 20 && token != lastTried) {
                 lastTried = token
                 checking = true
-                w.unload() // end the web session (page gone) before our own gateway connects
+                // No unload(): the token stays bound to this live Discord session.
                 vm.signIn(token) { problem ->
                     checking = false
                     if (problem == null) {

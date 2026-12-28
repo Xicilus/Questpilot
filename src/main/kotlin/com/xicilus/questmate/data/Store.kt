@@ -281,6 +281,17 @@ class Store(dir: File? = null) {
 
     fun setClientConfigCheckedAt(t: Long) = put("client_config_checked", t)
 
+    /**
+     * After Discord refuses gateway auth (4004) repeatedly for an account, stop trying gateway
+     * sign-in for it — each refused identify can get the token killed. Quests still run over REST.
+     */
+    fun gatewayBlockedUntil(profileId: String?): Long =
+        profileId?.let { prefs.optLong("gateway_blocked_$it", 0L) } ?: 0L
+
+    fun setGatewayBlockedUntil(profileId: String?, until: Long) {
+        if (profileId != null) put("gateway_blocked_$profileId", until)
+    }
+
     val deviceProfile: String? get() = prefs.optString("device_profile").takeIf { it.isNotEmpty() }
 
     fun saveDeviceProfile(v: String) = put("device_profile", v)

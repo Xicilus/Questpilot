@@ -69,7 +69,7 @@ data class ClientConfig(
         private const val MAX_BYTES = 64L * 1024
 
         private val URL = "https://raw.githubusercontent.com/" + AppInfo.REPO_URL.removePrefix("https://github.com/") +
-            "/main/app/src/main/res/raw/client_config.json"
+            "/main/src/main/resources/client_config.json"
 
         private val SEMVER = Regex("""\d{1,6}\.\d{1,6}\.\d{1,6}""")
         private val DOTTED = Regex("""\d{1,6}(\.\d{1,6}){1,3}""")

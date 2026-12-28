@@ -53,7 +53,9 @@ class DiscordWebView {
         // CEF init is heavy — never on the UI thread.
         thread(name = "cef-init", isDaemon = true) {
             try {
-                val (app, client) = sharedClient()
+                // One CefClient per sign-in browser — browsers on separate clients coexist, while
+                // creating a browser after closing another on the SAME client is what broke reopens.
+                val client = sharedApp().createClient()
                 client.addDisplayHandler(object : CefDisplayHandlerAdapter() {
                     override fun onAddressChange(browser: CefBrowser, frame: CefFrame, url: String) {
                         if (frame.isMain && browser === this@DiscordWebView.browser) this@DiscordWebView.url = url
@@ -94,6 +96,7 @@ class DiscordWebView {
                     ) {
                         if (frame.isMain && browser === this@DiscordWebView.browser) {
                             this@DiscordWebView.progress = 0
+                            log("load error $errorCode $errorText for $failedUrl")
                             this@DiscordWebView.failed = "The site answered an error ($errorText)"
                         }
                     }
@@ -106,6 +109,8 @@ class DiscordWebView {
                 component = b.uiComponent
                 ready = true
             } catch (t: Throwable) {
+                log("init failed: $t")
+                t.stackTrace.take(8).forEach { log("  at $it") }
                 failed = "Couldn't start the browser: ${t.message}"
             }
         }
@@ -187,34 +192,31 @@ class DiscordWebView {
         private const val TITLE_PREFIX = "QM_TOKEN:"
 
         @Volatile private var sharedApp: CefApp? = null
-        @Volatile private var sharedClient: CefClient? = null
         private val appLock = Any()
 
         @Volatile private var instance: DiscordWebView? = null
 
         /**
-         * Every sign-in gets a brand-new browser on a fresh in-memory request context — an isolated
-         * session that always starts logged out, so any account can sign in and saved tokens for
-         * other accounts are never touched (no server-side logout, nothing gets revoked).
+         * Every sign-in gets a fresh CefClient + in-memory request context + browser: a fully isolated
+         * session that always starts logged out, and never a create-after-close on a shared client.
+         * The previous browser is only unloaded to about:blank — its client stays alive.
          */
         fun obtain(): DiscordWebView {
-            instance?.takeIf { !it.closed }?.destroy()
+            instance?.unload()
             return DiscordWebView().also { instance = it }
         }
 
-        /** CEF initializes once per process — every sign-in browser shares this app+client. */
-        private fun sharedClient(): Pair<CefApp, CefClient> = synchronized(appLock) {
-            if (sharedApp == null) {
+        /** CEF initializes once per process — every sign-in gets its own client on this app. */
+        private fun sharedApp(): CefApp = synchronized(appLock) {
+            sharedApp ?: run {
                 val installDir = runCatching {
                     File(System.getenv("LOCALAPPDATA") ?: System.getProperty("java.io.tmpdir"), "QuestPilot/jcef-bundle")
                 }.getOrElse { File(System.getProperty("java.io.tmpdir"), "questpilot-jcef") }
                 val appBuilder = CefAppBuilder()
                 appBuilder.setInstallDir(installDir)
                 appBuilder.cefSettings.windowless_rendering_enabled = false // real OS windowed component
-                sharedApp = appBuilder.build()
+                appBuilder.build().also { sharedApp = it }
             }
-            if (sharedClient == null) sharedClient = sharedApp!!.createClient()
-            sharedApp!! to sharedClient!!
         }
 
         private fun log(msg: String) {

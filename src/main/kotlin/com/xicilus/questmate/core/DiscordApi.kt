@@ -18,8 +18,8 @@ class ApiException(val code: Int, val body: String, val retryAfter: Double? = nu
     val isAuth: Boolean get() = code == 401
 }
 
-/** REST calls for one account. */
-class DiscordApi(private val token: String, private val installationId: String?) {
+/** REST calls for one account. [webClient] sends discord.com web-app headers instead of desktop ones. */
+class DiscordApi(private val token: String, private val installationId: String?, private val webClient: Boolean = false) {
     init {
         Redactor.register(token)
     }
@@ -46,7 +46,9 @@ class DiscordApi(private val token: String, private val installationId: String?)
         // The quest pages are what the client has open when it calls /quests/...
         val referer = if (path.startsWith("/quests")) DiscordConfig.REFERER_QUESTS else DiscordConfig.REFERER_HOME
         val req = Request.Builder().url(DiscordConfig.API_BASE + path).method(method, rb).apply {
-            DiscordConfig.headers(token, method, referer, installationId).forEach { (k, v) -> header(k, v) }
+            val h = if (webClient) DiscordConfig.webHeaders(token, method, referer)
+            else DiscordConfig.headers(token, method, referer, installationId)
+            h.forEach { (k, v) -> header(k, v) }
         }.build()
         Http.api.newCall(req).execute().use { res ->
             val text = res.body?.string().orEmpty()

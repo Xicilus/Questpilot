@@ -28,12 +28,23 @@ class QuestRunner(private val store: Store) {
             RunBus.step("Connecting to Discord…")
             ClientConfig.refresh(store) // newer client values, if the repo has any
             DiscordLocale.refreshCountry(store) // cached for a week; fills in a missing region of the phone's locale
-            // Reuses the connection from a recent run if it is still open.
-            val (gateway, user) = GatewayPool.acquire(store, token)
-            val username = user.userDisplayName()
+            val api = DiscordApi(token, InstallationId.get(store, token), webClient = true)
+            // The gateway is only needed for live "now playing" presence — every quest call is REST.
+            // If Discord refuses the identify (4004), run without it instead of dying.
+            var gateway: Gateway? = null
+            var username = "account"
+            try {
+                // Reuses the connection from a recent run if it is still open.
+                val (g, user) = GatewayPool.acquire(store, token)
+                gateway = g
+                username = user.userDisplayName()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                RunBus.log("Gateway unavailable (${e.message?.take(100)}), running quests without live presence")
+                username = runCatching { api.me()?.username }.getOrNull() ?: username
+            }
             RunBus.setUser(username)
-
-            val api = DiscordApi(token, InstallationId.get(store, token))
             val settings = store.settings.value
             val feed = api.fetchQuests()
             val now = System.currentTimeMillis()
@@ -74,7 +85,7 @@ class QuestRunner(private val store: Store) {
                 }
             )
 
-            gateway.keepAlive(true)
+            gateway?.keepAlive(true)
             for ((i, quest) in active.withIndex()) {
                 try {
                     processQuest(quest, api, gateway, username)
@@ -98,10 +109,7 @@ class QuestRunner(private val store: Store) {
             if (e.isAuth) {
                 // Any endpoint can answer 401 mid-run (edge quirks, quest-scoped auth). Only sign
                 // out when Discord still rejects the token itself — confirm with /users/@me first.
-                val tokenAlive = runCatching {
-                    DiscordApi(token, InstallationId.get(store, token)).me() != null
-                }.getOrDefault(false)
-                if (tokenAlive) {
+                if (tokenAlive(token)) {
                     RunBus.log("Discord returned a sign-in error, but the saved login still works — will retry next run")
                 } else {
                     store.clearToken()
@@ -116,10 +124,7 @@ class QuestRunner(private val store: Store) {
             RunBus.log("Failed: ${e.message}")
             if (e.message?.contains("4004") == true) {
                 // Same rule as REST 401s: only sign out when Discord really rejects the token.
-                val tokenAlive = runCatching {
-                    DiscordApi(token, InstallationId.get(store, token)).me() != null
-                }.getOrDefault(false)
-                if (tokenAlive) {
+                if (tokenAlive(token)) {
                     RunBus.log("Gateway refused the sign-in, but the saved login still works — will retry next run")
                 } else {
                     store.clearToken()
@@ -136,10 +141,22 @@ class QuestRunner(private val store: Store) {
         }
     }
 
+    /**
+     * True unless Discord definitively rejects the token. Only a real 401 from /users/@me counts —
+     * Cloudflare blocks, rate limits and network errors prove nothing, so the login is kept.
+     */
+    private suspend fun tokenAlive(token: String): Boolean = try {
+        DiscordApi(token, InstallationId.get(store, token), webClient = true).me() != null
+    } catch (e: ApiException) {
+        !e.isAuth
+    } catch (e: Exception) {
+        true
+    }
+
     private fun formatTime(ms: Long): String =
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
 
-    private suspend fun processQuest(quest: Quest, api: DiscordApi, gateway: Gateway, username: String) {
+    private suspend fun processQuest(quest: Quest, api: DiscordApi, gateway: Gateway?, username: String) {
         val info = quest.task
         if (info == null) {
             RunBus.log("Skipping ${quest.name}: unsupported task")
@@ -241,7 +258,7 @@ class QuestRunner(private val store: Store) {
     }
 
     /** Game quests: show the game as "playing" and send a heartbeat every 30 s until the target is reached. */
-    private suspend fun runGame(quest: Quest, info: TaskInfo, api: DiscordApi, gateway: Gateway): Boolean {
+    private suspend fun runGame(quest: Quest, info: TaskInfo, api: DiscordApi, gateway: Gateway?): Boolean {
         val interval = 30_000L
         var lastBeat = 0L
         var elapsed = info.current
@@ -249,7 +266,7 @@ class QuestRunner(private val store: Store) {
 
         RunBus.log("[${quest.name}] Playing ${quest.appName}")
         RunBus.update(quest.id) { it.copy(status = "PLAYING") }
-        gateway.addActivity(quest.appName, quest.appId)
+        gateway?.addActivity(quest.appName, quest.appId)
         try {
             while (elapsed < info.target) {
                 val now = System.currentTimeMillis()
@@ -279,7 +296,7 @@ class QuestRunner(private val store: Store) {
             runCatching { api.heartbeat(quest.id, quest.appId, true) }
             return true
         } finally {
-            gateway.removeActivity(quest.appId)
+            gateway?.removeActivity(quest.appId)
         }
     }
 }
