@@ -1,8 +1,10 @@
 ﻿package com.xicilus.questmate.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -32,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +57,8 @@ fun SettingsScreen(
 ) {
     val s by vm.settings.collectAsState()
     val profile by vm.profile.collectAsState()
+    val accounts by vm.accounts.collectAsState()
+    val running by vm.running.collectAsState()
     val hasWebhook by vm.hasWebhook.collectAsState()
     val update by vm.updateState.collectAsState()
     val uriHandler = LocalUriHandler.current
@@ -195,10 +201,69 @@ fun SettingsScreen(
                     onClick = onLogin,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
-                ) { Text(if (profile != null) "Sign in again" else "Connect Discord") }
+                ) { Text(if (profile != null) "Add account" else "Connect Discord") }
                 if (profile != null) {
                     TextButton(onClick = { confirmLogout = true }, modifier = Modifier.fillMaxWidth()) {
                         Text("Sign out & delete token", color = cs.error)
+                    }
+                }
+            }
+        }
+
+        // ── Saved accounts ──
+        if (accounts.isNotEmpty()) {
+            item {
+                AppCard {
+                    SectionTitle("Saved accounts")
+                    accounts.forEach { a ->
+                        val active = a.id == profile?.id
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(34.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.15f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    a.username.take(1).uppercase(),
+                                    color = cs.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            HSpace(12)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    a.username,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    if (active) "Active" else "Saved",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) cs.primary else cs.onSurfaceVariant
+                                )
+                            }
+                            if (!active) {
+                                TextButton(
+                                    onClick = { vm.switchAccount(a) },
+                                    enabled = !running
+                                ) { Text("Switch") }
+                                TextButton(
+                                    onClick = { vm.removeAccount(a) },
+                                    enabled = !running
+                                ) { Text("Remove", color = cs.error) }
+                            }
+                        }
+                    }
+                    if (running) {
+                        Text(
+                            "Stop the run before switching accounts.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant
+                        )
                     }
                 }
             }

@@ -8,6 +8,7 @@ import com.xicilus.questmate.core.RunBus
 import com.xicilus.questmate.core.UpdateInfo
 import com.xicilus.questmate.core.Updater
 import com.xicilus.questmate.core.Webhook
+import com.xicilus.questmate.data.Profile
 import com.xicilus.questmate.data.Settings
 import com.xicilus.questmate.data.Store
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +22,7 @@ class DesktopViewModel(val store: Store) {
 
     val settings = store.settings
     val profile = store.profile
+    val accounts = store.accounts
     val history = store.history
     val hasWebhook = store.hasWebhook
     val disclaimerAccepted = store.disclaimerAccepted
@@ -73,6 +75,16 @@ class DesktopViewModel(val store: Store) {
 
     fun signOut() {
         store.clearToken()
+        GatewayPool.shutdown()
+    }
+
+    // ── Multiple accounts ───────────────────────────────────────────────────
+    fun switchAccount(account: Profile) {
+        if (store.switchAccount(account)) GatewayPool.shutdown()
+    }
+
+    fun removeAccount(account: Profile) {
+        store.removeAccount(account)
         GatewayPool.shutdown()
     }
 

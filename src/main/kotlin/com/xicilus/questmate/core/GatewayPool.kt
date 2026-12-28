@@ -55,17 +55,19 @@ object GatewayPool {
             return@withLock gateway to user
         }
         drop()
-        val fresh = Gateway(
-            token,
-            scope,
-            InstallationId.get(store, token),
-            store.qosToken,
-            onInstallation = {
-                store.installationId = it
-                RunBus.log("Discord issued a new installation ID in READY")
-            }
-        ) { store.qosToken = it }
-        val me = fresh.login() // closes itself if it fails
+        var fresh = newGateway(store, token, store.qosToken)
+        val me = try {
+            fresh.login() // closes itself if it fails
+        } catch (e: Exception) {
+            // A refused IDENTIFY (4004) can be a stale stored qos_token rather than a dead token —
+            // retry once on a clean session before giving up.
+            if (e !is java.io.IOException || e.message?.contains("4004") != true) throw e
+            RunBus.log("Discord refused the gateway sign-in — retrying once without the stored session token")
+            fresh.close()
+            store.qosToken = null
+            fresh = newGateway(store, token, null)
+            fresh.login()
+        }
         current = fresh
         currentToken = token
         currentUser = me
@@ -90,6 +92,17 @@ object GatewayPool {
         idle = null
         scope.launch { mutex.withLock { drop() } }
     }
+
+    private suspend fun newGateway(store: Store, token: String, qos: String?) = Gateway(
+        token,
+        scope,
+        InstallationId.get(store, token),
+        qos,
+        onInstallation = {
+            store.installationId = it
+            RunBus.log("Discord issued a new installation ID in READY")
+        }
+    ) { store.qosToken = it }
 
     private fun drop() {
         current?.close()

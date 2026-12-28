@@ -96,9 +96,18 @@ class QuestRunner(private val store: Store) {
             throw e
         } catch (e: ApiException) {
             if (e.isAuth) {
-                store.clearToken()
-                RunBus.log("Discord no longer accepts the saved sign-in")
-                if (store.settings.value.notify) Notifier.alert("Sign in again", "Discord rejected the saved login.")
+                // Any endpoint can answer 401 mid-run (edge quirks, quest-scoped auth). Only sign
+                // out when Discord still rejects the token itself — confirm with /users/@me first.
+                val tokenAlive = runCatching {
+                    DiscordApi(token, InstallationId.get(store, token)).me() != null
+                }.getOrDefault(false)
+                if (tokenAlive) {
+                    RunBus.log("Discord returned a sign-in error, but the saved login still works — will retry next run")
+                } else {
+                    store.clearToken()
+                    RunBus.log("Discord no longer accepts the saved sign-in")
+                    if (store.settings.value.notify) Notifier.alert("Sign in again", "Discord rejected the saved login.")
+                }
             } else {
                 RunBus.log("Failed: ${e.message}")
             }
@@ -106,8 +115,17 @@ class QuestRunner(private val store: Store) {
         } catch (e: Exception) {
             RunBus.log("Failed: ${e.message}")
             if (e.message?.contains("4004") == true) {
-                store.clearToken()
-                if (store.settings.value.notify) Notifier.alert("Sign in again", "Discord rejected the saved login.")
+                // Same rule as REST 401s: only sign out when Discord really rejects the token.
+                val tokenAlive = runCatching {
+                    DiscordApi(token, InstallationId.get(store, token)).me() != null
+                }.getOrDefault(false)
+                if (tokenAlive) {
+                    RunBus.log("Gateway refused the sign-in, but the saved login still works — will retry next run")
+                } else {
+                    store.clearToken()
+                    RunBus.log("Discord no longer accepts the saved sign-in")
+                    if (store.settings.value.notify) Notifier.alert("Sign in again", "Discord rejected the saved login.")
+                }
             }
             return completed
         } finally {

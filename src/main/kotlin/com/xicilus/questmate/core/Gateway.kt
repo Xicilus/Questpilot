@@ -268,6 +268,11 @@ class Gateway(
                     if (!ready.isCompleted) {
                         dropQosIfSent()
                         ready.completeExceptionally(IOException(closeMessage(code, reason)))
+                    } else if (code == 4004) {
+                        // Token refused mid-session: don't reconnect-loop forever — the pool drops
+                        // this connection and the next run builds a fresh one.
+                        closed = true
+                        RunBus.log("Gateway: Discord refused the token mid-session (4004), connection closed")
                     } else {
                         scheduleReconnect(resume = true)
                     }

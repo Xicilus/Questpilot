@@ -11,6 +11,7 @@ import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -32,9 +33,11 @@ class Store(dir: File? = null) {
     private val _history = MutableStateFlow(QuestRecord.listFromJson(prefs.optString("history").takeIf { it.isNotEmpty() }))
     private val _disclaimerAccepted = MutableStateFlow(prefs.optBoolean("disclaimer", false))
     private val _hasWebhook = MutableStateFlow(secrets.optString("webhook").isNotEmpty())
+    private val _accounts = MutableStateFlow(loadAccounts())
 
     val settings: StateFlow<Settings> = _settings.asStateFlow()
     val profile: StateFlow<Profile?> = _profile.asStateFlow()
+    val accounts: StateFlow<List<Profile>> = _accounts.asStateFlow()
     val history: StateFlow<List<QuestRecord>> = _history.asStateFlow()
     val disclaimerAccepted: StateFlow<Boolean> = _disclaimerAccepted.asStateFlow()
     val hasWebhook: StateFlow<Boolean> = _hasWebhook.asStateFlow()
@@ -162,13 +165,64 @@ class Store(dir: File? = null) {
         get() = prefs.optString("installation_id").takeIf { it.isNotEmpty() }
         set(v) = put("installation_id", v?.takeIf { it.isNotEmpty() })
 
+    // ── Saved accounts (multi-account) ─────────────────────────────────────
+    private fun loadAccounts(): List<Profile> {
+        val arr = prefs.optJSONArray("accounts")
+        val list = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            Profile(id, o.optString("name").ifBlank { id })
+        }
+        // Migration: installs that signed in before multi-account existed have an active profile
+        // but no accounts list — seed it so the switcher shows the current account.
+        if (list.isEmpty()) {
+            val id = prefs.optString("profile_id").takeIf { it.isNotEmpty() } ?: return emptyList()
+            val name = prefs.optString("profile_name").takeIf { it.isNotBlank() && it != "null" } ?: id
+            return listOf(Profile(id, name))
+        }
+        return list
+    }
+
+    private fun saveAccountsList(list: List<Profile>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.username)) }
+        put("accounts", arr)
+        savePrefs()
+        _accounts.value = list
+    }
+
     fun saveAccount(token: String, profile: Profile) {
         Redactor.register(token)
         setSecret("token", token)
+        setSecret("token_${profile.id}", token)
         setSecret("qos_token", null)
         put("profile_id", profile.id)
         put("profile_name", profile.username)
+        savePrefs()
         _profile.value = profile
+        saveAccountsList(_accounts.value.filter { it.id != profile.id } + profile)
+    }
+
+    /** Switches the active account to a previously signed-in one. False if its token is gone. */
+    fun switchAccount(profile: Profile): Boolean {
+        val t = secret("token_${profile.id}")?.takeIf { it.isNotEmpty() } ?: return false
+        Redactor.register(t)
+        setSecret("token", t)
+        setSecret("qos_token", null)
+        put("profile_id", profile.id)
+        put("profile_name", profile.username)
+        savePrefs()
+        _profile.value = profile
+        return true
+    }
+
+    /** Forgets an account. If it was the active one, this signs out. */
+    fun removeAccount(profile: Profile) {
+        secrets.remove("token_${profile.id}")
+        saveSecrets()
+        val wasActive = _profile.value?.id == profile.id
+        saveAccountsList(_accounts.value.filter { it.id != profile.id })
+        if (wasActive) clearToken()
     }
 
     /** The token was refused by Discord (changed password, logged out everywhere...): ask for a new sign-in. */

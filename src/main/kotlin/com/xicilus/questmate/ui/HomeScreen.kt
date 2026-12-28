@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -18,11 +19,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -45,6 +48,8 @@ fun HomeScreen(vm: DesktopViewModel, onLogin: () -> Unit) {
     val update by vm.updateState.collectAsState()
     val history by vm.history.collectAsState()
     val s by vm.settings.collectAsState()
+    val accounts by vm.accounts.collectAsState()
+    var showSwitch by remember { mutableStateOf(false) }
     val effectiveDark = when (s.theme) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.DARK -> true
@@ -81,7 +86,18 @@ fun HomeScreen(vm: DesktopViewModel, onLogin: () -> Unit) {
         // ── Account / run ──
         item {
             AppCard {
-                SectionTitle("Discord account")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Discord account",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (profile != null && accounts.size > 1) {
+                        TextButton(onClick = { showSwitch = true }, enabled = !running) { Text("Switch") }
+                    }
+                }
+                VSpace(10)
                 if (profile == null) {
                     Text(
                         "Sign in once and QuestPilot does your quests on its own.",
@@ -149,6 +165,48 @@ fun HomeScreen(vm: DesktopViewModel, onLogin: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (showSwitch) {
+        AlertDialog(
+            onDismissRequest = { showSwitch = false },
+            title = { Text("Switch account") },
+            text = {
+                Column {
+                    accounts.forEach { a ->
+                        val active = a.id == profile?.id
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(a.username, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    if (active) "Active" else "Saved",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) cs.primary else cs.onSurfaceVariant
+                                )
+                            }
+                            if (!active) {
+                                TextButton(onClick = {
+                                    vm.switchAccount(a)
+                                    showSwitch = false
+                                }) { Text("Switch") }
+                            }
+                        }
+                    }
+                    if (running) {
+                        VSpace(6)
+                        Text(
+                            "Stop the run before switching accounts.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSwitch = false }) { Text("Close") } }
+        )
     }
 }
 

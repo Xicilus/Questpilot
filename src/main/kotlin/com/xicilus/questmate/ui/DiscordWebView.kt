@@ -11,9 +11,11 @@ import org.cef.CefApp
 import org.cef.CefClient
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
+import org.cef.browser.CefRequestContext
 import org.cef.handler.CefDisplayHandlerAdapter
 import org.cef.handler.CefLoadHandler
 import org.cef.handler.CefLoadHandlerAdapter
+import org.cef.handler.CefRequestContextHandlerAdapter
 import org.cef.network.CefRequest
 
 /**
@@ -32,6 +34,11 @@ class DiscordWebView {
     @Volatile private var browser: CefBrowser? = null
     @Volatile private var closed = false
     @Volatile private var pageTitle = ""
+    /**
+     * This sign-in's private session: an in-memory CefRequestContext, so cookies and storage are
+     * completely isolated from every other sign-in (and from the global context). Disposed on close.
+     */
+    @Volatile private var requestContext: CefRequestContext? = null
 
     var url by mutableStateOf("")
         private set
@@ -65,7 +72,9 @@ class DiscordWebView {
                     }
 
                     override fun onLoadEnd(browser: CefBrowser, frame: CefFrame, httpStatusCode: Int) {
-                        if (frame.isMain && browser === this@DiscordWebView.browser) this@DiscordWebView.progress = 100
+                        if (frame.isMain && browser === this@DiscordWebView.browser) {
+                            this@DiscordWebView.progress = 100
+                        }
                     }
 
                     override fun onLoadingStateChange(browser: CefBrowser, isLoading: Boolean, canGoBack: Boolean, canGoForward: Boolean) {
@@ -90,7 +99,9 @@ class DiscordWebView {
                     }
                 })
 
-                val b = client.createBrowser(LOGIN_URL, false, false)
+                val ctx = CefRequestContext.createContext(object : CefRequestContextHandlerAdapter() {})
+                requestContext = ctx
+                val b = client.createBrowser(LOGIN_URL, false, false, ctx)
                 browser = b
                 component = b.uiComponent
                 ready = true
@@ -155,6 +166,8 @@ class DiscordWebView {
         if (closed) return
         closed = true
         onBrowser { it.close(true) }
+        runCatching { requestContext?.dispose() }
+        requestContext = null
     }
 
     fun reload() {
@@ -180,12 +193,12 @@ class DiscordWebView {
         @Volatile private var instance: DiscordWebView? = null
 
         /**
-         * One browser for the whole app run — reopening the sign-in screen reuses the live page
-         * instead of creating a new CEF browser (which fails after the first one is closed).
+         * Every sign-in gets a brand-new browser on a fresh in-memory request context — an isolated
+         * session that always starts logged out, so any account can sign in and saved tokens for
+         * other accounts are never touched (no server-side logout, nothing gets revoked).
          */
         fun obtain(): DiscordWebView {
-            val cur = instance
-            if (cur != null && !cur.closed) return cur
+            instance?.takeIf { !it.closed }?.destroy()
             return DiscordWebView().also { instance = it }
         }
 
