@@ -130,7 +130,7 @@ fun AccountsCard(
                     ) {
                         SelectionBox(checked = isSelected, onClick = { onToggle(account) })
                         Spacer(Modifier.width(10.dp))
-                        AccountAvatar(account.username, size = 38.dp, highlighted = active)
+                        AccountAvatar(account.username, size = 38.dp, highlighted = active, avatarUrl = account.avatarUrl())
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(

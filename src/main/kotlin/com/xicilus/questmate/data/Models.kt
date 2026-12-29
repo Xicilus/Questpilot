@@ -35,7 +35,21 @@ data class Settings(
 )
 
 /** The Discord account that is signed in. The token itself never leaves the encrypted store. */
-data class Profile(val id: String, val username: String)
+data class Profile(val id: String, val username: String, val avatar: String? = null) {
+    /**
+     * The account's Discord avatar image: the custom avatar when Discord reports one, else the
+     * deterministic default embed avatar for this user id.
+     */
+    fun avatarUrl(): String {
+        val hash = avatar?.takeIf { it.isNotBlank() }
+        return if (hash != null) {
+            "https://cdn.discordapp.com/avatars/$id/$hash.png?size=128"
+        } else {
+            val idx = (id.toLongOrNull()?.shr(22) ?: 0L) % 6
+            "https://cdn.discordapp.com/embed/avatars/${idx}.png"
+        }
+    }
+}
 
 /**
  * The name to show for a Discord user object: the first usable name field, else the id.

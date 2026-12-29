@@ -197,7 +197,7 @@ private fun SavedAccountCard(
         stretch = true
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AccountAvatar(account.username, size = 48.dp, highlighted = active)
+            AccountAvatar(account.username, size = 48.dp, highlighted = active, avatarUrl = account.avatarUrl())
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

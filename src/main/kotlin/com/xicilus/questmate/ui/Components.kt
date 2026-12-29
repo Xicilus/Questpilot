@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -81,11 +82,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xicilus.questmate.core.Http
 import com.xicilus.questmate.data.RunInterval
+import java.io.ByteArrayInputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import javax.imageio.ImageIO
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 
 /** Every control is a full pill; only cards keep their own corners. */
 val PillShape = RoundedCornerShape(50)
@@ -714,13 +721,33 @@ fun <T> SegmentedControl(
     }
 }
 
-/** Gradient avatar with the account's initial. */
+/** Fetches a remote avatar (Discord CDN) once per URL; null while loading or on failure. */
+@Composable
+private fun rememberRemoteAvatar(url: String?): ImageBitmap? {
+    var bmp by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(url) {
+        if (url.isNullOrBlank()) { bmp = null; return@LaunchedEffect }
+        bmp = withContext(Dispatchers.IO) {
+            runCatching {
+                Http.client.newCall(Request.Builder().url(url).build()).execute().use { res ->
+                    if (!res.isSuccessful) return@use null
+                    val bytes = res.body?.bytes() ?: return@use null
+                    ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+    return bmp
+}
+
+/** Avatar with the account's Discord picture, falling back to the initial on a tinted disc. */
 @Composable
 fun AccountAvatar(
     name: String,
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
-    highlighted: Boolean = true
+    highlighted: Boolean = true,
+    avatarUrl: String? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val brush = if (highlighted) {
@@ -728,6 +755,7 @@ fun AccountAvatar(
     } else {
         SolidColor(cs.surfaceVariant)
     }
+    val avatar = rememberRemoteAvatar(avatarUrl)
     Box(
         modifier
             .size(size)
@@ -737,12 +765,21 @@ fun AccountAvatar(
             .border(1.5.dp, if (highlighted) Color.White.copy(alpha = 0.22f) else cs.outlineVariant, CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            name.take(1).uppercase().ifEmpty { "?" },
-            color = if (highlighted) Color.White else cs.onSurfaceVariant,
-            fontWeight = FontWeight.Bold,
-            fontSize = (size.value * 0.36f).sp
-        )
+        if (avatar != null) {
+            Image(
+                bitmap = avatar,
+                contentDescription = name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Text(
+                name.take(1).uppercase().ifEmpty { "?" },
+                color = if (highlighted) Color.White else cs.onSurfaceVariant,
+                fontWeight = FontWeight.Bold,
+                fontSize = (size.value * 0.36f).sp
+            )
+        }
     }
 }
 

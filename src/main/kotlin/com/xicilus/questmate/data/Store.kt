@@ -166,7 +166,8 @@ class Store(dir: File? = null) {
     private fun loadProfile(): Profile? {
         val id = prefs.optString("profile_id").takeIf { it.isNotEmpty() } ?: return null
         val name = prefs.optString("profile_name").takeIf { it.isNotBlank() && it != "null" } ?: id
-        return Profile(id, name)
+        val avatar = prefs.optString("profile_avatar").takeIf { it.isNotBlank() && it != "null" }
+        return Profile(id, name, avatar)
     }
 
     val token: String? get() = secret("token")
@@ -194,21 +195,26 @@ class Store(dir: File? = null) {
         val list = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            Profile(id, o.optString("name").ifBlank { id })
+            Profile(id, o.optString("name").ifBlank { id },
+                o.optString("avatar").takeIf { it.isNotBlank() && it != "null" })
         }
         // Migration: installs that signed in before multi-account existed have an active profile
         // but no accounts list — seed it so the switcher shows the current account.
         if (list.isEmpty()) {
             val id = prefs.optString("profile_id").takeIf { it.isNotEmpty() } ?: return emptyList()
             val name = prefs.optString("profile_name").takeIf { it.isNotBlank() && it != "null" } ?: id
-            return listOf(Profile(id, name))
+            val avatar = prefs.optString("profile_avatar").takeIf { it.isNotBlank() && it != "null" }
+            return listOf(Profile(id, name, avatar))
         }
         return list
     }
 
     private fun saveAccountsList(list: List<Profile>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.username)) }
+        list.forEach {
+            arr.put(JSONObject().put("id", it.id).put("name", it.username)
+                .put("avatar", it.avatar ?: JSONObject.NULL))
+        }
         put("accounts", arr)
         savePrefs()
         _accounts.value = list
@@ -221,11 +227,31 @@ class Store(dir: File? = null) {
         setQosToken(profile.id, null)
         put("profile_id", profile.id)
         put("profile_name", profile.username)
+        put("profile_avatar", profile.avatar ?: JSONObject.NULL)
         // A fresh sign-in is a new session: lift any gateway pause left by an older, refused token.
         prefs.remove("gateway_blocked_${profile.id}")
         savePrefs()
         _profile.value = profile
         saveAccountsList(_accounts.value.filter { it.id != profile.id } + profile)
+    }
+
+    /** Merges fresh Discord profile fields (name/avatar) into a saved account without touching its token. */
+    fun refreshAccount(id: String, username: String, avatar: String?) {
+        var changed = false
+        val list = _accounts.value.map {
+            if (it.id == id && (it.username != username || it.avatar != avatar)) {
+                changed = true
+                it.copy(username = username, avatar = avatar)
+            } else it
+        }
+        if (changed) saveAccountsList(list)
+        val p = _profile.value
+        if (p?.id == id && (p.username != username || p.avatar != avatar)) {
+            _profile.value = p.copy(username = username, avatar = avatar)
+            put("profile_name", username)
+            put("profile_avatar", avatar ?: JSONObject.NULL)
+            savePrefs()
+        }
     }
 
     /** Switches the active account to a previously signed-in one. False if its token is gone. */
@@ -235,6 +261,7 @@ class Store(dir: File? = null) {
         setSecret("token", t)
         put("profile_id", profile.id)
         put("profile_name", profile.username)
+        put("profile_avatar", profile.avatar ?: JSONObject.NULL)
         savePrefs()
         _profile.value = profile
         return true

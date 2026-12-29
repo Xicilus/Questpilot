@@ -17,6 +17,7 @@ import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
 import org.cef.browser.CefRequestContext
 import org.cef.handler.CefDisplayHandlerAdapter
+import org.cef.handler.CefLifeSpanHandlerAdapter
 import org.cef.handler.CefLoadHandler
 import org.cef.handler.CefLoadHandlerAdapter
 import org.cef.handler.CefRequestContextHandlerAdapter
@@ -67,6 +68,21 @@ class DiscordWebView {
 
                     override fun onTitleChange(browser: CefBrowser, title: String) {
                         if (browser === this@DiscordWebView.browser) pageTitle = title
+                    }
+                })
+                // Discord's login uses window.open for OAuth/captcha/verify flows. Without a
+                // handler JCEF hands those to the OS browser; load them in this browser instead.
+                client.addLifeSpanHandler(object : CefLifeSpanHandlerAdapter() {
+                    override fun onBeforePopup(
+                        browser: CefBrowser,
+                        frame: CefFrame,
+                        targetUrl: String,
+                        targetFrameName: String
+                    ): Boolean {
+                        if (targetUrl.startsWith("http") && frame.isMain) {
+                            browser.loadURL(targetUrl)
+                        }
+                        return true // cancel the separate popup window
                     }
                 })
                 client.addLoadHandler(object : CefLoadHandlerAdapter() {
@@ -198,11 +214,20 @@ class DiscordWebView {
 
     /** Closes just this browser — the shared CEF app stays alive for the next sign-in attempt. */
     fun destroy() {
+        closeBrowser()
+        runCatching { requestContext?.dispose() }
+        requestContext = null
+    }
+
+    /**
+     * Frees the renderer/browser but keeps the request context (and its session cookies) alive —
+     * safe to call whenever the sign-in page leaves the screen. Without this every open/close
+     * leaked a live browser until CEF stopped creating new ones (stuck loading screen).
+     */
+    fun closeBrowser() {
         if (closed) return
         closed = true
         onBrowser { it.close(true) }
-        runCatching { requestContext?.dispose() }
-        requestContext = null
     }
 
     fun reload() {
@@ -232,7 +257,9 @@ class DiscordWebView {
          * The previous browser is only unloaded to about:blank — its client stays alive.
          */
         fun obtain(): DiscordWebView {
-            instance?.unload()
+            // Fully close the previous browser — unload() alone left every sign-in's renderer
+            // alive forever, and leaked browsers are what made reopens hang on the loading screen.
+            instance?.closeBrowser()
             return DiscordWebView().also { instance = it }
         }
 
@@ -255,6 +282,11 @@ class DiscordWebView {
                     }
                 }
                 appBuilder.cefSettings.windowless_rendering_enabled = false // real OS windowed component
+                // Give CEF its own cache/root dirs — the defaults trigger "process singleton"
+                // warnings and can leave pages stuck loading, and a real cache makes Discord's
+                // heavy login page load much faster on repeat sign-ins.
+                appBuilder.cefSettings.root_cache_path = installDir.absolutePath
+                appBuilder.cefSettings.cache_path = File(installDir, "cache").absolutePath
                 appBuilder.build().also { sharedApp = it }
             }
         }

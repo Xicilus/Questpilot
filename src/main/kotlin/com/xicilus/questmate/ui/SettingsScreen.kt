@@ -649,7 +649,7 @@ private fun AccountCard(profile: Profile?, onLogin: () -> Unit, onSignOut: () ->
         Spacer(Modifier.height(14.dp))
         if (profile != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AccountAvatar(profile.username, size = 42.dp, highlighted = true)
+                AccountAvatar(profile.username, size = 42.dp, highlighted = true, avatarUrl = profile.avatarUrl())
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -734,7 +734,7 @@ private fun SavedAccountsCard(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp).liquid(PillShape).padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AccountAvatar(account.username, size = 38.dp, highlighted = active)
+                AccountAvatar(account.username, size = 38.dp, highlighted = active, avatarUrl = account.avatarUrl())
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(

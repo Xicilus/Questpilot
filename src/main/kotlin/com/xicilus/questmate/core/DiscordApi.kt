@@ -68,7 +68,8 @@ class DiscordApi(private val token: String, private val installationId: String?)
     /** Checks the token and returns who it belongs to. */
     suspend fun me(): Profile? {
         val o = call("GET", "/users/@me") ?: return null
-        return Profile(o.getString("id"), o.userDisplayName())
+        val avatar = if (o.isNull("avatar")) null else o.optString("avatar").takeIf { it.isNotBlank() }
+        return Profile(o.getString("id"), o.userDisplayName(), avatar)
     }
 
     /** The quest list, plus the times until which Discord blocks enrolling or all quest access (null = not blocked). */

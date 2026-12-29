@@ -47,6 +47,17 @@ class DesktopViewModel(val store: Store) {
     init {
         Updater.restore(store)
         if (store.settings.value.checkUpdates) checkUpdates(manual = false)
+        // Refresh each account's Discord profile (avatar/name) in the background — accounts saved
+        // before avatars existed pick theirs up here without needing a fresh sign-in.
+        scope.launch {
+            for (account in store.accounts.value) {
+                val token = store.tokenFor(account.id) ?: continue
+                runCatching {
+                    val me = DiscordApi(token, InstallationId.get(store, token)).me()
+                    if (me != null) store.refreshAccount(account.id, me.username, me.avatar)
+                }
+            }
+        }
     }
 
     fun clearLog() {

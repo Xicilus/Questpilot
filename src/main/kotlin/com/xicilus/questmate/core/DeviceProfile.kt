@@ -47,8 +47,15 @@ data class DeviceProfile(
                 return
             }
             // Stable per machine: the OS user and host name hash to the same profile on every run.
+            // getLocalHost() can stall for seconds on slow/broken DNS — cap it so first launch
+            // never waits on name resolution; the fallback seed is still deterministic.
             val seed = runCatching {
-                "${System.getProperty("user.name")}@${InetAddress.getLocalHost().hostName}"
+                var resolved: String? = null
+                val t = kotlin.concurrent.thread(isDaemon = true) {
+                    resolved = "${System.getProperty("user.name")}@${InetAddress.getLocalHost().hostName}"
+                }
+                t.join(2_000)
+                resolved ?: "quest-mate-desktop"
             }.getOrDefault("quest-mate-desktop")
             val picked = pick(seed, ClientConfig.current.windows)
             store.saveDeviceProfile(encode(picked))

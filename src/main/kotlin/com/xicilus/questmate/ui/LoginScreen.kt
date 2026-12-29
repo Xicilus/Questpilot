@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -280,6 +281,9 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
                                 SignInMode.APP -> DiscordAppPanel(vm, enabled = accepted, modifier = Modifier.weight(1f))
                                 SignInMode.WEB -> {
                                 val w = remember { DiscordWebView.obtain().also { web = it } }
+                                // Free the CEF browser when the sign-in page leaves the screen —
+                                // request context (session cookies) stays alive for the token.
+                                DisposableEffect(w) { onDispose { w.closeBrowser() } }
                                 Column(Modifier.fillMaxSize()) {
                                     UrlBar(w.url)
                                     Spacer(Modifier.height(8.dp))
