@@ -5,7 +5,7 @@
 }
 
 group = "com.xicilus.questmate"
-version = "2.1.2"
+version = "2.1.3"
 
 java {
     toolchain {
@@ -28,7 +28,7 @@ compose.desktop {
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi
             )
             packageName = "QuestPilot"
-            packageVersion = "2.1.2"
+            packageVersion = "2.1.3"
             linux {
                 packageName = "questpilot"
                 iconFile.set(project.file("src/main/resources/icon.png"))
