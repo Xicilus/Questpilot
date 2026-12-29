@@ -18,8 +18,8 @@ class ApiException(val code: Int, val body: String, val retryAfter: Double? = nu
     val isAuth: Boolean get() = code == 401
 }
 
-/** REST calls for one account. [webClient] sends discord.com web-app headers instead of desktop ones. */
-class DiscordApi(private val token: String, private val installationId: String?, private val webClient: Boolean = false) {
+/** REST calls for one account. */
+class DiscordApi(private val token: String, private val installationId: String?) {
     init {
         Redactor.register(token)
     }
@@ -46,9 +46,7 @@ class DiscordApi(private val token: String, private val installationId: String?,
         // The quest pages are what the client has open when it calls /quests/...
         val referer = if (path.startsWith("/quests")) DiscordConfig.REFERER_QUESTS else DiscordConfig.REFERER_HOME
         val req = Request.Builder().url(DiscordConfig.API_BASE + path).method(method, rb).apply {
-            val h = if (webClient) DiscordConfig.webHeaders(token, method, referer)
-            else DiscordConfig.headers(token, method, referer, installationId)
-            h.forEach { (k, v) -> header(k, v) }
+            DiscordConfig.headers(token, method, referer, installationId).forEach { (k, v) -> header(k, v) }
         }.build()
         Http.api.newCall(req).execute().use { res ->
             val text = res.body?.string().orEmpty()
@@ -94,13 +92,17 @@ class DiscordApi(private val token: String, private val installationId: String?,
             .put("traffic_metadata_sealed", q.json.opt("traffic_metadata_sealed") ?: JSONObject.NULL)
     )
 
+    /**
+     * Game-quest heartbeat. stream_key is optional and only meaningful for STREAM quests (it encodes a
+     * real voice/video stream); PLAY_ON_DESKTOP quests just need the application_id — a fabricated key
+     * gets the call rejected.
+     */
     suspend fun heartbeat(questId: String, appId: String, done: Boolean): JSONObject? = call(
         "POST",
         "/quests/$questId/heartbeat",
         JSONObject()
             .put("application_id", appId)
             .put("terminal", done)
-            .put("stream_key", "call:$questId:1")
     )
 
     suspend fun videoProgress(questId: String, seconds: Double): JSONObject? =

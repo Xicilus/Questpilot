@@ -6,5 +6,5 @@ object AppInfo {
     const val LICENSE_NAME = "GNU General Public License v3.0"
 
     /** QuestPilot desktop version. */
-    const val VERSION = "2.1.1"
+    const val VERSION = "2.1.2"
 }

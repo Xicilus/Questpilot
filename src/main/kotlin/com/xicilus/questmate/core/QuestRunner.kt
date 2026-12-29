@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
  */
 class QuestRunner(private val store: Store) {
     private var completed = 0
+    private var runToken: String? = null
 
     /** Returns how many quests were completed. */
     suspend fun run(trigger: String): Int {
@@ -23,12 +24,13 @@ class QuestRunner(private val store: Store) {
             RunBus.log("Not signed in")
             return 0
         }
+        runToken = token
         RunBus.begin(trigger)
         try {
             RunBus.step("Connecting to Discord…")
             ClientConfig.refresh(store) // newer client values, if the repo has any
             DiscordLocale.refreshCountry(store) // cached for a week; fills in a missing region of the phone's locale
-            val api = DiscordApi(token, InstallationId.get(store, token), webClient = true)
+            val api = DiscordApi(token, InstallationId.get(store, token))
             // The gateway is only needed for live "now playing" presence — every quest call is REST.
             // If Discord refuses the identify (4004), run without it instead of dying.
             var gateway: Gateway? = null
@@ -134,6 +136,7 @@ class QuestRunner(private val store: Store) {
             }
             return completed
         } finally {
+            runToken = null
             // Stays open for a couple of minutes so back-to-back runs reuse it, unless we were signed out.
             if (store.token == null) GatewayPool.shutdown() else GatewayPool.release()
             store.saveLog(RunBus.log.value)
@@ -145,8 +148,16 @@ class QuestRunner(private val store: Store) {
      * True unless Discord definitively rejects the token. Only a real 401 from /users/@me counts —
      * Cloudflare blocks, rate limits and network errors prove nothing, so the login is kept.
      */
+    /**
+     * A 401 from a quest action endpoint (heartbeat, video progress) can be scoped to that call —
+     * Discord rejects the request, not the token (e.g. 40001 on heartbeats from a non-desktop
+     * session). Only abort the whole run when /users/@me confirms the token itself is dead.
+     */
+    private suspend fun fatalAuth(e: ApiException): Boolean =
+        e.isAuth && runToken?.let { !tokenAlive(it) } == true
+
     private suspend fun tokenAlive(token: String): Boolean = try {
-        DiscordApi(token, InstallationId.get(store, token), webClient = true).me() != null
+        DiscordApi(token, InstallationId.get(store, token)).me() != null
     } catch (e: ApiException) {
         !e.isAuth
     } catch (e: Exception) {
@@ -207,6 +218,8 @@ class QuestRunner(private val store: Store) {
         var lastSend = 0L
         var nextGap = 7000 + Math.random() * 2500
         var errors = 0
+        var flatServer = 0 // sends in a row where Discord's own progress value did not move
+        var bestServer = info.current
 
         RunBus.log("[${quest.name}] Watching")
         RunBus.update(quest.id) { it.copy(status = "STARTING") }
@@ -223,8 +236,22 @@ class QuestRunner(private val store: Store) {
                 try {
                     val result = api.videoProgress(quest.id, Math.round(send * 1_000_000) / 1_000_000.0)
                     errors = 0
-                    val server = result?.optJSONObject("progress")?.optJSONObject(info.key)?.optDouble("value", 0.0) ?: 0.0
-                    reported = if (server > reported) minOf(info.target, server) else minOf(info.target, send)
+                    val server = result?.optJSONObject("progress")?.optJSONObject(info.key)?.optDouble("value", Double.NaN) ?: Double.NaN
+                    if (server.isNaN()) {
+                        flatServer = 0
+                    } else if (server > bestServer) {
+                        bestServer = server
+                        flatServer = 0
+                    } else {
+                        // Discord answered but its progress value is not moving — the timestamps
+                        // are being ignored, so climbing further would be fake progress.
+                        flatServer++
+                        if (flatServer >= 8) {
+                            RunBus.log("[${quest.name}] Discord is not crediting video progress — stopping this quest")
+                            return false
+                        }
+                    }
+                    reported = if (!server.isNaN() && server > reported) minOf(info.target, server) else minOf(info.target, send)
                     lastSend = now
                     nextGap = 7000 + Math.random() * 2500
                     RunBus.update(quest.id) { it.copy(status = "WATCHING", current = reported) }
@@ -235,7 +262,7 @@ class QuestRunner(private val store: Store) {
                 } catch (e: Exception) {
                     errors++
                     RunBus.log("[${quest.name}] Update failed ($errors/5): ${e.message?.take(120)}")
-                    if (e is ApiException && e.isAuth) throw e
+                    if (e is ApiException && fatalAuth(e)) throw e
                     if (errors >= 5) return false
                     val wait = (e as? ApiException)?.retryAfter?.let { Math.ceil(it * 1000).toLong() + 200 } ?: (2000L * errors)
                     delay(wait)
@@ -285,7 +312,7 @@ class QuestRunner(private val store: Store) {
                     } catch (e: Exception) {
                         errors++
                         RunBus.log("[${quest.name}] Heartbeat failed ($errors/5): ${e.message?.take(120)}")
-                        if (e is ApiException && e.isAuth) throw e
+                        if (e is ApiException && fatalAuth(e)) throw e
                         if (errors >= 5) return false
                         delay(2000L * errors)
                         lastBeat = now - interval + 5000

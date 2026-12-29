@@ -7,6 +7,8 @@ import androidx.compose.runtime.setValue
 import java.io.File
 import kotlin.concurrent.thread
 import me.friwi.jcefmaven.CefAppBuilder
+import me.friwi.jcefmaven.EnumProgress
+import com.xicilus.questmate.core.DiscordConfig
 import org.cef.CefApp
 import org.cef.CefClient
 import org.cef.browser.CefBrowser
@@ -70,6 +72,7 @@ class DiscordWebView {
                         if (frame.isMain && browser === this@DiscordWebView.browser) {
                             this@DiscordWebView.progress = 40
                             this@DiscordWebView.failed = null
+                            injectDesktopShim(browser)
                         }
                     }
 
@@ -141,15 +144,20 @@ class DiscordWebView {
     }
 
     /**
-     * Installs the gateway-WebSocket block in the page. Discord is a single-page app, so a script injected
-     * while still on /login survives the post-login navigation and keeps the web client from ever opening
-     * its own gateway session (which would fight our quest connection for the same token).
+     * Discord's web app reports desktop identity (browser "Discord Client", Electron UA, desktop
+     * super-properties) only when `window.DiscordNative` exists — normally injected by the desktop
+     * client's Electron preload, which JCEF doesn't have. Without it the session is classified as
+     * plain web, and Discord refuses desktop-only quest calls (game heartbeats → 401/40001) and
+     * eventually revokes the token. We fake the preload object; unknown members resolve to a
+     * callable proxy so the app's feature probes don't crash.
      */
-    fun injectGatewayBlock() {
-        onBrowser {
-            val host = runCatching { java.net.URI(it.url).host }.getOrNull()
-            if (host == "discord.com" || host?.endsWith(".discord.com") == true) {
-                it.executeJavaScript(GATEWAY_BLOCK_JS, it.url, 0)
+    private fun injectDesktopShim(b: CefBrowser) {
+        thread(name = "cef-shim", isDaemon = true) {
+            // The app reads DiscordNative while its bundle evaluates, so keep injecting for ~3s —
+            // the script is idempotent and executeJavaScript throws until the context exists.
+            repeat(30) {
+                runCatching { b.executeJavaScript(DESKTOP_SHIM_JS, "https://discord.com/", 0) }
+                Thread.sleep(100)
             }
         }
     }
@@ -214,6 +222,16 @@ class DiscordWebView {
                 }.getOrElse { File(System.getProperty("java.io.tmpdir"), "questpilot-jcef") }
                 val appBuilder = CefAppBuilder()
                 appBuilder.setInstallDir(installDir)
+                // Present as the Discord desktop client (Electron) so discord.com mints a desktop
+                // session — the same identity our REST/gateway calls already claim.
+                appBuilder.addJcefArgs("--user-agent=" + DiscordConfig.agent)
+                // First run downloads the ~160 MB Chromium natives — log the stages so a slow
+                // first sign-in doesn't look frozen.
+                appBuilder.setProgressHandler { stage, pct ->
+                    if (stage != EnumProgress.DOWNLOADING || (pct * 100).toInt() % 20 == 0) {
+                        log("jcef $stage${if (pct >= 0) " ${(pct * 100).toInt()}%" else ""}")
+                    }
+                }
                 appBuilder.cefSettings.windowless_rendering_enabled = false // real OS windowed component
                 appBuilder.build().also { sharedApp = it }
             }
@@ -228,43 +246,76 @@ class DiscordWebView {
         }
 
         /**
-         * Same trick as the Android app's WebHeaders.gatewayScript: sockets to Discord's main gateway get a
-         * stub that never touches the network, so the signed-in web page can't hold a gateway session that
-         * would collide with the quest runner's own connection. Remote-auth (QR) and voice sockets pass
-         * through untouched.
+         * Minimal stand-in for the Electron preload's `window.DiscordNative`. The web app only needs
+         * `DiscordNative.process.platform` ("win32") to classify itself as the desktop client; every
+         * other member resolves through a proxy that answers any property/call with another proxy, so
+         * feature probes (`typeof x === 'function'`, chained calls) keep working instead of throwing.
          */
-        const val GATEWAY_BLOCK_JS = """
+        const val DESKTOP_SHIM_JS = """
 (function () {
-  if (window.__qmWs) return; window.__qmWs = 1;
-  var W = window.WebSocket;
-  var RE = /^gateway(-[a-z0-9-]+)?\.discord\.gg$/i;
-  function blocked(u) { try { return RE.test(new URL(String(u), location.href).hostname); } catch (e) { return false; } }
-  function stub(url) {
-    var t = new EventTarget();
-    t.url = String(url); t.readyState = 0; t.bufferedAmount = 0; t.extensions = ''; t.protocol = ''; t.binaryType = 'blob';
-    t.CONNECTING = 0; t.OPEN = 1; t.CLOSING = 2; t.CLOSED = 3;
-    ['open', 'message', 'error', 'close'].forEach(function (n) {
-      t['on' + n] = null;
-      t.addEventListener(n, function (e) { var h = t['on' + n]; if (typeof h === 'function') h.call(t, e); });
+  if (window.DiscordNative && window.__qmShimOk) return;
+  function any() {
+    var p = new Proxy(function () { return p; }, {
+      get: function (t, k) {
+        if (k === Symbol.toPrimitive) return function () { return ''; };
+        if (k === 'then') return undefined;
+        return p;
+      },
+      apply: function () { return p; },
+      construct: function () { return p; }
     });
-    t.send = function () { throw new DOMException('Still in CONNECTING state', 'InvalidStateError'); };
-    t.close = function (code, reason) {
-      if (t.readyState >= 2) return;
-      t.readyState = 3;
-      setTimeout(function () {
-        var e = new Event('close'); e.code = code || 1000; e.reason = reason || ''; e.wasClean = true; t.dispatchEvent(e);
-      }, 0);
-    };
-    return t;
+    return p;
   }
-  try {
-    window.WebSocket = new Proxy(W, {
-      construct: function (target, args, newTarget) {
-        if (blocked(args[0])) return stub(args[0]);
-        return Reflect.construct(target, args, newTarget);
-      }
-    });
-  } catch (e) {}
+  var proc = {
+    platform: 'win32', arch: 'x64', type: 'renderer',
+    versions: { electron: '44.11.4', chrome: '152.0.7977.169', node: '20.18.1' },
+    env: {}, pid: 1,
+    release: function () { return '10.0.26100'; },
+    version: function () { return []; },
+    cpus: function () { return []; }, freemem: function () { return 0; },
+    loadavg: function () { return []; }, networkInterfaces: function () { return {}; },
+    totalmem: function () { return 0; }, uptime: function () { return 0; },
+    userInfo: function () { return { username: '', homedir: '', shell: '' }; },
+    hostname: function () { return ''; }, EOL: '\n', devNull: 'nul',
+    tmpdir: function () { return ''; }, machine: function () { return ''; },
+    homedir: function () { return ''; }, endianness: function () { return 'LE'; }
+  };
+  var app = {
+    getVersion: function () { return '1.0.9270'; },
+    getName: function () { return 'Discord'; },
+    getPath: function () { return ''; },
+    getLocale: function () { return 'en-US'; },
+    getOS: function () { return 'Windows'; },
+    getAppPath: function () { return ''; },
+    isPackaged: function () { return true; },
+    getSystemVersion: function () { return '10.0.26100'; },
+    whenReady: function () { return Promise.resolve(); },
+    on: function () {}, once: function () {}, off: function () {},
+    removeListener: function () {}, removeAllListeners: function () {},
+    commandLine: { hasSwitch: function () { return false; }, getSwitchValue: function () { return ''; }, appendSwitch: function () {}, appendArgument: function () {} },
+    nativeTheme: { shouldUseDarkColors: function () { return true; }, themeSource: 'dark', on: function () {}, off: function () {}, once: function () {} },
+    getLoginItemSettings: function () { return {}; },
+    setLoginItemSettings: function () {}, relaunch: function () {}, quit: function () {},
+    exit: function () {}, focus: function () {}, hide: function () {}, show: function () {}
+  };
+  window.DiscordNative = new Proxy({
+    process: proc, app: app,
+    nativeModules: any(), ipc: any(), window: any(), clipboard: any(),
+    screen: any(), powerMonitor: any(), powerSaveBlocker: any(),
+    safeStorage: any(), accessibility: any(), os: any(), upstream: any(),
+    remotePowerMonitor: any(), webUtils: any(), crashReporter: any(),
+    desktopCapturer: any(), session: any(), shell: any(), systemPreferences: any(),
+    tray: any(), menu: any(), dialog: any(), globalShortcut: any(),
+    protocol: any(), pushNotifications: any(), webContents: any(),
+    webFrameMain: any(), autoUpdater: any(), net: any()
+  }, {
+    get: function (t, k) {
+      if (k === Symbol.toPrimitive) return function () { return ''; };
+      if (k in t) return t[k];
+      return any();
+    }
+  });
+  window.__qmShimOk = 1;
 })();
 """
 

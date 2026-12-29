@@ -220,12 +220,14 @@ class Gateway(
         val query = if (stream != null) "v=9&encoding=etf&compress=zstd-stream" else "v=9&encoding=json"
         val req = Request.Builder()
             .url("$base/?$query")
-            .header("User-Agent", DiscordConfig.agent)
-            .header("Origin", "https://discord.com")
-            .header("Accept-Language", DiscordLocale.acceptLanguagePrimary)
-            .header("Accept-Encoding", ClientConfig.current.static.acceptEncoding)
-            .header("Cache-Control", "no-cache")
-            .header("Pragma", "no-cache")
+            .apply {
+                header("User-Agent", DiscordConfig.agent)
+                header("Origin", "https://discord.com")
+                header("Accept-Language", DiscordLocale.acceptLanguagePrimary)
+                header("Accept-Encoding", ClientConfig.current.static.acceptEncoding)
+                header("Cache-Control", "no-cache")
+                header("Pragma", "no-cache")
+            }
             .build()
         ws = client.newWebSocket(
             req,
