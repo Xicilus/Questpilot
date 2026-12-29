@@ -53,3 +53,8 @@ Your token is stored encrypted locally in `%APPDATA%\QuestMate` and is only sent
 ## License
 
 GNU General Public License v3.0 — see [LICENSE](LICENSE). This is a modified version of [Quest Mate](https://github.com/mineygg/quest-mate); original copyright (C) 2026 mineygg. See [notices](src/main/resources/notices.txt) for third-party licenses.
+
+## Credits
+
+- **UI redesign** — [kitya1201](https://github.com/kitya1201): liquid-glass interface overhaul (v3.0.0)
+- **Bug hunting, fixes & features** — [Devin](https://devin.ai): multi-account runs, Discord app sign-in, companion hook, webview fixes, avatars and release engineering
