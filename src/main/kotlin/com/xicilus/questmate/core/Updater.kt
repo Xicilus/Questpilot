@@ -61,8 +61,13 @@ object Updater {
         }
         store.setLastUpdateCheck(System.currentTimeMillis())
         if (info != null && isNewer(info.version, currentVersion())) {
+            // Notify once per newly seen version — repeat checks of the same release stay quiet.
+            val newlyFound = store.updateInfo?.version != info.version
             store.setUpdateInfo(info)
             _state.value = UpdateState.Available(info)
+            if (newlyFound) {
+                Notifier.alert("Update available", "QuestPilot v${info.version} is out — open the app and click Update Now.")
+            }
         } else {
             store.setUpdateInfo(null)
             _state.value = UpdateState.UpToDate

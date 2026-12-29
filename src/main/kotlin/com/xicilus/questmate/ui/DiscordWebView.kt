@@ -1,4 +1,4 @@
-﻿package com.xicilus.questmate.ui
+package com.xicilus.questmate.ui
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -8,6 +8,8 @@ import java.io.File
 import kotlin.concurrent.thread
 import me.friwi.jcefmaven.CefAppBuilder
 import me.friwi.jcefmaven.EnumProgress
+import com.xicilus.questmate.core.ClientConfig
+import com.xicilus.questmate.core.DeviceProfile
 import com.xicilus.questmate.core.DiscordConfig
 import org.cef.CefApp
 import org.cef.CefClient
@@ -18,10 +20,6 @@ import org.cef.handler.CefDisplayHandlerAdapter
 import org.cef.handler.CefLoadHandler
 import org.cef.handler.CefLoadHandlerAdapter
 import org.cef.handler.CefRequestContextHandlerAdapter
-import org.cef.handler.CefRequestHandlerAdapter
-import org.cef.handler.CefResourceRequestHandler
-import org.cef.handler.CefResourceRequestHandlerAdapter
-import org.cef.misc.BoolRef
 import org.cef.network.CefRequest
 
 /**
@@ -40,8 +38,6 @@ class DiscordWebView {
     @Volatile private var browser: CefBrowser? = null
     @Volatile private var closed = false
     @Volatile private var pageTitle = ""
-    @Volatile private var lastXspLogged = ""
-    @Volatile private var lastPageXsp = ""
     /**
      * This sign-in's private session: an in-memory CefRequestContext, so cookies and storage are
      * completely isolated from every other sign-in (and from the global context). Disposed on close.
@@ -64,72 +60,13 @@ class DiscordWebView {
                 // One CefClient per sign-in browser — browsers on separate clients coexist, while
                 // creating a browser after closing another on the SAME client is what broke reopens.
                 val client = sharedApp().createClient()
-                // Forcing our own XSP here was poisoning sessions: the page already sends a
-                // consistent desktop XSP via the DiscordNative shim, and overwriting it made the
-                // wire identity contradict the page's own — Discord revoked the session ~10s in.
-                // We only *observe* the page's header for debugging now.
-                client.addRequestHandler(object : CefRequestHandlerAdapter() {
-                    override fun getResourceRequestHandler(
-                        browser: CefBrowser,
-                        frame: CefFrame,
-                        request: CefRequest,
-                        isNavigation: Boolean,
-                        isDownload: Boolean,
-                        requestInitiator: String,
-                        disableDefaultHandling: BoolRef
-                    ): CefResourceRequestHandler {
-                        return object : CefResourceRequestHandlerAdapter() {
-                            override fun onBeforeResourceLoad(
-                                b: CefBrowser,
-                                f: CefFrame,
-                                r: CefRequest
-                            ): Boolean {
-                                try {
-                                    if (r.url.startsWith("https://discord.com/api/")) {
-                                        val orig = r.getHeaderByName("X-Super-Properties")
-                                        if (orig != null && orig != lastPageXsp) {
-                                            lastPageXsp = orig
-                                            runCatching {
-                                                val j = org.json.JSONObject(String(java.util.Base64.getDecoder().decode(orig)))
-                                                log(
-                                                    "page XSP: browser=${j.optString("browser")} " +
-                                                        "client=${j.optString("client_version")} ua=${j.optString("browser_user_agent").take(80)}"
-                                                )
-                                            }
-                                        }
-                                    }
-                                } catch (t: Throwable) {}
-                                return false
-                            }
-                        }
-                    }
-                })
                 client.addDisplayHandler(object : CefDisplayHandlerAdapter() {
                     override fun onAddressChange(browser: CefBrowser, frame: CefFrame, url: String) {
-                        if (frame.isMain && browser === this@DiscordWebView.browser) {
-                            this@DiscordWebView.url = url
-                            log("nav -> $url")
-                        }
+                        if (frame.isMain && browser === this@DiscordWebView.browser) this@DiscordWebView.url = url
                     }
 
                     override fun onTitleChange(browser: CefBrowser, title: String) {
                         if (browser === this@DiscordWebView.browser) pageTitle = title
-                    }
-
-                    override fun onConsoleMessage(
-                        browser: CefBrowser,
-                        level: org.cef.CefSettings.LogSeverity,
-                        message: String,
-                        source: String,
-                        line: Int
-                    ): Boolean {
-                        if (browser === this@DiscordWebView.browser &&
-                            (level == org.cef.CefSettings.LogSeverity.LOGSEVERITY_ERROR ||
-                                message.contains("DiscordNative", ignoreCase = true))
-                        ) {
-                            log("console[$level] ${message.take(300)} @${source.take(60)}:$line")
-                        }
-                        return false
                     }
                 })
                 client.addLoadHandler(object : CefLoadHandlerAdapter() {
@@ -137,6 +74,8 @@ class DiscordWebView {
                         if (frame.isMain && browser === this@DiscordWebView.browser) {
                             this@DiscordWebView.progress = 40
                             this@DiscordWebView.failed = null
+                            // The app reads DiscordNative while its bundle evaluates, so inject the
+                            // preload shim as soon as the document exists (the script is idempotent).
                             injectDesktopShim(browser)
                         }
                     }
@@ -170,18 +109,12 @@ class DiscordWebView {
                     }
                 })
 
-                val ctx = if (System.getenv("QP_GLOBAL_CTX") != null) {
-                    CefRequestContext.getGlobalContext()
-                } else {
-                    CefRequestContext.createContext(object : CefRequestContextHandlerAdapter() {})
-                }
+                val ctx = CefRequestContext.createContext(object : CefRequestContextHandlerAdapter() {})
                 requestContext = ctx
-                val startUrl = System.getenv("QP_URL") ?: LOGIN_URL
-                val b = client.createBrowser(startUrl, false, false, ctx)
+                val b = client.createBrowser(LOGIN_URL, false, false, ctx)
                 browser = b
                 component = b.uiComponent
                 ready = true
-                log("browser created for $startUrl")
             } catch (t: Throwable) {
                 log("init failed: $t")
                 t.stackTrace.take(8).forEach { log("  at $it") }
@@ -189,14 +122,6 @@ class DiscordWebView {
             }
         }
     }
-
-    /** Runs arbitrary JS in the page (probe/debug). */
-    fun evalJs(code: String) {
-        onBrowser { it.executeJavaScript(code, it.url, 0) }
-    }
-
-    /** Raw page title — probe/debug only. */
-    fun debugTitle(): String = pageTitle
 
     /** Runs [block] on the browser and returns its result. */
     private fun <T> onBrowser(block: (CefBrowser) -> T): T? {
@@ -210,43 +135,11 @@ class DiscordWebView {
 
     /**
      * The session token the web app is holding, or "" when not signed in yet. The page can't return
-     * values to Java directly, so the script parks the token (plus the captured X-Super-Properties
-     * for debugging) in document.title and we read it back.
+     * values to Java directly, so the script parks the token in document.title and we read it back.
      */
     fun readToken(): String {
         val title = pageTitle
-        when {
-            title.startsWith("QM_XSP:") -> {
-                // Pre-login debug: the page's own API calls already reveal the session's client type.
-                if (title != lastXspLogged) {
-                    lastXspLogged = title
-                    runCatching {
-                        val j = org.json.JSONObject(String(java.util.Base64.getDecoder().decode(title.removePrefix("QM_XSP:"))))
-                        log(
-                            "session XSP: browser=${j.optString("browser")} client=${j.optString("client_version")} " +
-                                "build=${j.optString("client_build_number")} os=${j.optString("os")} " +
-                                "ua=${j.optString("browser_user_agent").take(90)}"
-                        )
-                    }
-                }
-                return ""
-            }
-            !title.startsWith(TITLE_PREFIX) -> return ""
-        }
-        val body = title.removePrefix(TITLE_PREFIX)
-        val xsp = body.substringAfter("|XSP:", "")
-        if (xsp.isNotEmpty() && title != lastXspLogged) {
-            lastXspLogged = title
-            runCatching {
-                val j = org.json.JSONObject(String(java.util.Base64.getDecoder().decode(xsp)))
-                log(
-                    "session XSP: browser=${j.optString("browser")} client=${j.optString("client_version")} " +
-                        "build=${j.optString("client_build_number")} os=${j.optString("os")} " +
-                        "ua=${j.optString("browser_user_agent").take(90)}"
-                )
-            }
-        }
-        return body.substringBefore("|XSP:")
+        return if (title.startsWith(TITLE_PREFIX)) title.removePrefix(TITLE_PREFIX) else ""
     }
 
     /** Asks the page to stash its token into the title (once per call — cheap). */
@@ -259,29 +152,36 @@ class DiscordWebView {
      * super-properties) only when `window.DiscordNative` exists — normally injected by the desktop
      * client's Electron preload, which JCEF doesn't have. Without it the session is classified as
      * plain web, and Discord refuses desktop-only quest calls (game heartbeats → 401/40001) and
-     * eventually revokes the token. We fake the preload object; unknown members resolve to a
-     * callable proxy so the app's feature probes don't crash.
+     * eventually revokes the token. We provide a preload-object stand-in covering everything the
+     * web bundle touches during its desktop bootstrap, so the login page renders normally.
      */
     private fun injectDesktopShim(b: CefBrowser) {
+        val js = desktopShim()
         thread(name = "cef-shim", isDaemon = true) {
-            // The app reads DiscordNative while its bundle evaluates, so keep injecting for ~5s —
+            // The app reads DiscordNative while its bundle evaluates, so keep injecting for ~10s -
             // the script is idempotent and executeJavaScript throws until the context exists.
-            repeat(50) {
-                // QP_SHIM=0 none, 1 discord-native only, 2 +xsp hook, 3 all, 4 chrome-only (web mode).
-                // Default 4: pure web client + window.chrome shim — Discord's web app crashes when
-                // DiscordNative is faked, and game quests go through the Discord-app sign-in anyway.
-                val mode = System.getenv("QP_SHIM")?.toIntOrNull() ?: 4
-                val js = when (mode) {
-                    0 -> ""
-                    1 -> DESKTOP_SHIM_JS
-                    2 -> DESKTOP_SHIM_JS + XSP_HOOK_JS
-                    4 -> CHROME_SHIM_JS
-                    else -> DESKTOP_SHIM_JS + CHROME_SHIM_JS + XSP_HOOK_JS + GATEWAY_BLOCK_JS
-                }
-                if (js.isNotEmpty()) runCatching { b.executeJavaScript(js, "https://discord.com/", 0) }
+            repeat(100) {
+                runCatching { b.executeJavaScript(js, "https://discord.com/", 0) }
                 Thread.sleep(100)
             }
         }
+    }
+
+    /**
+     * Fills the preload stand-in with the same client/OS identity the REST and gateway layers claim
+     * ([ClientConfig] + [DeviceProfile]), so the session minted by the login page matches every later
+     * API call instead of reporting a different client build or Windows version.
+     */
+    private fun desktopShim(): String {
+        val client = runCatching { ClientConfig.current.discord }.getOrNull()
+        val device = runCatching { DeviceProfile.current }.getOrNull()
+        return DESKTOP_SHIM_JS
+            .replace("__QP_CLIENT_VERSION__", client?.clientVersion ?: "1.0.9270")
+            .replace("__QP_NATIVE_BUILD__", (client?.nativeBuild ?: 99581).toString())
+            .replace("__QP_ELECTRON__", client?.electronVersion ?: "44.11.4")
+            .replace("__QP_CHROME__", client?.chromeVersion ?: "152.0.7977.169")
+            .replace("__QP_OS_VERSION__", device?.osVersion ?: "10.0.26100")
+            .replace("__QP_OS_BUILD_REV__", device?.osBuildRevision ?: "9974")
     }
 
     /** Navigates to about:blank — ends the Discord page/session without killing the browser. */
@@ -329,20 +229,11 @@ class DiscordWebView {
         /**
          * Every sign-in gets a fresh CefClient + in-memory request context + browser: a fully isolated
          * session that always starts logged out, and never a create-after-close on a shared client.
-         * The previous browser is fully destroyed — about:blank already ended its Discord session, and
-         * keeping the renderer alive just leaks a browser process per sign-in attempt.
+         * The previous browser is only unloaded to about:blank — its client stays alive.
          */
         fun obtain(): DiscordWebView {
-            instance?.destroy()
+            instance?.unload()
             return DiscordWebView().also { instance = it }
-        }
-
-        /** CEF engine state for the UI: -1 = not started, 0-99 = locating/downloading/extracting, 100 = ready. */
-        val cefProgress = mutableIntStateOf(-1)
-
-        /** Starts CEF init (including the one-time ~160 MB natives download) in the background. */
-        fun warmup() {
-            thread(name = "cef-warmup", isDaemon = true) { runCatching { sharedApp() } }
         }
 
         /** CEF initializes once per process — every sign-in gets its own client on this app. */
@@ -353,38 +244,17 @@ class DiscordWebView {
                 }.getOrElse { File(System.getProperty("java.io.tmpdir"), "questpilot-jcef") }
                 val appBuilder = CefAppBuilder()
                 appBuilder.setInstallDir(installDir)
-                // Present as a normal Chrome tab so discord.com mints a web session — the same
-                // identity our REST/gateway calls now claim.
-                // The embedded page is discord.com's web client — give it a plain Chrome UA, not the
-                // desktop Electron agent our API calls use.
-                appBuilder.addJcefArgs(
-                    "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/${DiscordConfig.chromeVersion} Safari/537.36"
-                )
-                // GPU process crashes leave a loaded-but-blank page; software compositing always paints.
-                // QP_SOFTWARE_GPU=1 opts back into the old --disable-gpu workaround.
-                if (System.getenv("QP_SOFTWARE_GPU") != null) {
-                    appBuilder.addJcefArgs("--disable-gpu", "--disable-gpu-compositing")
-                }
+                // Present as the Discord desktop client (Electron) so discord.com mints a desktop
+                // session — the same identity our REST/gateway calls already claim.
+                appBuilder.addJcefArgs("--user-agent=" + DiscordConfig.agent)
                 // First run downloads the ~160 MB Chromium natives — log the stages so a slow
                 // first sign-in doesn't look frozen.
                 appBuilder.setProgressHandler { stage, pct ->
-                    cefProgress.intValue = when (stage) {
-                        EnumProgress.LOCATING -> 1
-                        EnumProgress.DOWNLOADING -> if (pct >= 0) pct.toInt() else 5
-                        EnumProgress.EXTRACTING, EnumProgress.INSTALL -> 97
-                        else -> 100
-                    }.coerceIn(0, 100)
-                    if (stage != EnumProgress.DOWNLOADING || pct.toInt() % 20 == 0) {
-                        log("jcef $stage${if (pct >= 0) " ${pct.toInt()}%" else ""}")
+                    if (stage != EnumProgress.DOWNLOADING || (pct * 100).toInt() % 20 == 0) {
+                        log("jcef $stage${if (pct >= 0) " ${(pct * 100).toInt()}%" else ""}")
                     }
                 }
                 appBuilder.cefSettings.windowless_rendering_enabled = false // real OS windowed component
-                // Without this CEF falls back to a shared default profile — two app instances (or a
-                // stale one) then fight over the singleton lock and browsers come up blank.
-                appBuilder.cefSettings.root_cache_path =
-                    File(System.getenv("LOCALAPPDATA") ?: System.getProperty("java.io.tmpdir"), "QuestPilot/cef-cache").absolutePath
-                appBuilder.cefSettings.cache_path = appBuilder.cefSettings.root_cache_path
                 appBuilder.build().also { sharedApp = it }
             }
         }
@@ -398,106 +268,318 @@ class DiscordWebView {
         }
 
         /**
-         * Minimal stand-in for the Electron preload's `window.DiscordNative`. The web app only needs
-         * `DiscordNative.process.platform` ("win32") to classify itself as the desktop client; every
-         * other member resolves through a proxy that answers any property/call with another proxy, so
-         * feature probes (`typeof x === 'function'`, chained calls) keep working instead of throwing.
+         * Stand-in for the Electron preload's `window.DiscordNative`. Discord's web app takes its
+         * desktop-client bootstrap path whenever this object exists (device properties "Discord
+         * Client", Electron super-properties, desktop-minted session). Every member below matches
+         * what the bundle actually touches during bootstrap/login; the earlier minimal proxy missed
+         * methods like getReleaseChannel/getModuleVersions, threw during module init, and left the
+         * page blank.
          */
         const val DESKTOP_SHIM_JS = """
 (function () {
   if (window.DiscordNative && window.__qmShimOk) return;
-  function any() {
-    var p = new Proxy(function () { return p; }, {
-      get: function (t, k) {
-        if (k === Symbol.toPrimitive) return function () { return ''; };
-        // Thenable: Discord calls .then() on native-module/app results directly, and awaits them.
-        // Resolving with the proxy itself keeps the whole chain inside the fake-native world.
-        if (k === 'then') return function (f) { try { return f ? f(p) : p; } catch (e) { return p; } };
-        return p;
-      },
-      apply: function () { return p; },
-      construct: function () { return p; }
-    });
-    return p;
+
+  function noop() {}
+  function resolved(v) { return function () { return Promise.resolve(v); }; }
+  function joinPath() {
+    var out = '';
+    for (var i = 0; i < arguments.length; i++) {
+      var part = arguments[i];
+      if (part == null || part === '') continue;
+      part = String(part);
+      if (out === '') { out = part; continue; }
+      var a = out.charAt(out.length - 1), b = part.charAt(0);
+      if (a === '\\' || a === '/') { if (b === '\\' || b === '/') part = part.slice(1); out += part; }
+      else if (b === '\\' || b === '/') out += part;
+      else out += '\\' + part;
+    }
+    return out;
   }
-  // Any object the app probes gets real known members plus a callable proxy for everything else —
-  // a plain object returns undefined for missing methods and Discord's boot code crashes on them.
-  function proxied(real) {
-    return new Proxy(real, {
-      get: function (t, k) {
-        if (k === Symbol.toPrimitive) return function () { return ''; };
-        if (k in t) return t[k];
-        return any();
-      }
-    });
+  function baseName(p) {
+    p = String(p == null ? '' : p);
+    var end = p.length;
+    while (end > 0 && (p.charAt(end - 1) === '\\' || p.charAt(end - 1) === '/')) end--;
+    if (end === 0) return '';
+    var s = p.slice(0, end);
+    var i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+    return i < 0 ? s : s.slice(i + 1);
   }
-  var proc = proxied({
-    platform: 'win32', arch: 'x64', type: 'renderer',
-    versions: { electron: '44.11.4', chrome: '152.0.7977.169', node: '20.18.1' },
-    env: {}, pid: 1,
-    release: function () { return '10.0.26100'; },
-    version: function () { return []; },
-    cpus: function () { return []; }, freemem: function () { return 0; },
-    loadavg: function () { return []; }, networkInterfaces: function () { return {}; },
-    totalmem: function () { return 0; }, uptime: function () { return 0; },
-    userInfo: function () { return { username: '', homedir: '', shell: '' }; },
-    hostname: function () { return ''; }, EOL: '\n', devNull: 'nul',
-    tmpdir: function () { return ''; }, machine: function () { return ''; },
-    homedir: function () { return ''; }, endianness: function () { return 'LE'; }
-  });
-  var app = proxied({
-    getVersion: function () { return '1.0.9270'; },
+  function dirName(p) {
+    p = String(p == null ? '' : p);
+    var end = p.length;
+    while (end > 1 && (p.charAt(end - 1) === '\\' || p.charAt(end - 1) === '/')) end--;
+    var s = p.slice(0, end);
+    var i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+    if (i < 0) return '.';
+    if (i === 0) return s.slice(0, 1);
+    return s.slice(0, i);
+  }
+
+  var env = {
+    LOCALAPPDATA: 'C:\\Users\\User\\AppData\\Local',
+    APPDATA: 'C:\\Users\\User\\AppData\\Roaming',
+    USERPROFILE: 'C:\\Users\\User',
+    TEMP: 'C:\\Users\\User\\AppData\\Local\\Temp',
+    TMP: 'C:\\Users\\User\\AppData\\Local\\Temp',
+    SystemRoot: 'C:\\Windows',
+    windir: 'C:\\Windows',
+    ProgramData: 'C:\\ProgramData',
+    ProgramFiles: 'C:\\Program Files',
+    'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+    HOMEDRIVE: 'C:',
+    HOMEPATH: '\\Users\\User',
+    USERNAME: 'User',
+    COMPUTERNAME: 'DESKTOP',
+    PATH: 'C:\\Windows\\system32;C:\\Windows',
+    PROCESSOR_ARCHITECTURE: 'AMD64',
+    NUMBER_OF_PROCESSORS: '8',
+    LIBVA_DRIVER_NAME: ''
+  };
+
+  var discordUtilsStub = {
+    isSystemDarkMode: function () { return false; },
+    getDiscordIsElevated: function () { return false; },
+    getGPUDriverVersions: resolved({}),
+    shouldDisplayNotifications: function () { return false; },
+    inputEventRegister: noop, inputEventUnregister: noop, inputWatchAll: noop, inputSetFocused: noop,
+    getWindowHandleFromPid: function () { return null; },
+    getPidFromWindowHandle: function () { return 0; },
+    generateSessionFromPid: function () { return null; },
+    getAudioPid: function () { return null; },
+    setForegroundProcess: noop,
+    setGameCandidateOverrides: noop,
+    setCandidateGamesCallback: noop,
+    clearCandidateGamesCallback: noop,
+    setObservedGamesCallback2: noop,
+    setProcessObserverUserId: noop,
+    setProcessObserverSteamSkuDetection: noop,
+    setProcessObserverCollectExecutableFingerprint: noop,
+    setGameDetectionErrorCallback: noop,
+    setRobloxSubgameDetectionConfig: noop,
+    checkForRobloxSubgameUpdate: noop,
+    setObserverDebugCallback: noop,
+    setProcessPriority: noop,
+    notifyGameLaunched: noop,
+    submitLiveCrashReport: noop,
+    crash: noop,
+    isWaylandGlobalShortcutsAvailable: function () { return false; },
+    canOpenWaylandPortalShortcutSettings: function () { return false; },
+    openWaylandPortalShortcutSettings: noop,
+    reofferWaylandPortalShortcut: noop,
+    setWaylandPortalShortcutsCallback: noop
+  };
+
+  var localSettings = {};
+  var localFiles = {
+    join: joinPath,
+    dirname: dirName,
+    basename: baseName,
+    createDirectoryIfNotExists: resolved(true),
+    saveWithDialog: resolved(null),
+    saveWithDialog2: resolved(null),
+    openFiles: resolved([]),
+    showOpenDialog: resolved(null),
+    readLogFiles: resolved([]),
+    getClipsDataDirSync: function () { return joinPath(env.APPDATA, 'discord', 'clips'); },
+    getClipsSentryDirSync: function () { return joinPath(env.APPDATA, 'discord', 'sentry'); },
+    getOpenH264LibraryPathSync: function () { return joinPath(env.LOCALAPPDATA, 'Discord', 'openH264.dll'); },
+    checkClipsFilesExist: resolved(false),
+    checkMLModelFilesExist: resolved(false),
+    cleanupUnusedClipsFiles: noop,
+    cleanupUnusedMLModelFiles: noop,
+    cleanupUnusedOpenH264Files: noop,
+    stopMLModelDownloads: noop,
+    uploadDiscordHookCrashes: noop,
+    deleteVoiceMessageRecording: noop,
+    readVoiceMessageRecording: resolved(null)
+  };
+
+  var processUtilsImpl = {
+    getSystemInfo: resolved({ electronGPUInfo: { gpuDevice: [], auxAttributes: {} }, cpu: { brand: '', model: '' } }),
+    getSystemAnalyticsBlob: resolved(null),
+    setCrashReason: noop,
+    setCrashInformation: noop,
+    getLastCrash: resolved(null),
+    getMainArgvSync: function () { return []; },
+    getCPUCoreCount: function () { return 8; },
+    getCurrentCPUUsagePercent: function () { return 0; },
+    getCumulativeCPUUsage: function () { return 0; },
+    getProcessUptime: function () { return 0; },
+    getUsedHeapSize: function () { return 0; },
+    getHeapStats: function () { return {}; },
+    getSystemMetrics: function () { return {}; },
+    getBlinkMemoryInfo: function () { return {}; },
+    getPartitionAllocatorStats: function () { return {}; },
+    getPerfAttributedPAMemory: function () { return {}; },
+    getPerfAttributedPAMemoryCallstacks: function () { return {}; },
+    getCpuUsageElectronProcessTypeDetails: function () { return {}; },
+    getProfilerV8MemoryCallstacks: function () { return {}; },
+    flushCookies: resolved(undefined),
+    flushDNSCache: resolved(undefined),
+    flushStorageData: resolved(undefined),
+    purgeMemory: noop,
+    enableProfilingV8Heap: noop,
+    disableProfilingV8Heap: noop,
+    enablePAMemoryProfiler: noop,
+    disablePAMemoryProfiler: noop,
+    setMemoryInformation: noop,
+    getGpuProcessId: function () { return 0; }
+  };
+
+  var appImpl = {
+    getVersion: function () { return '__QP_CLIENT_VERSION__'; },
+    getReleaseChannel: function () { return 'stable'; },
+    getBuildNumber: function () { return __QP_NATIVE_BUILD__; },
+    getModuleVersions: function () { return {}; },
     getName: function () { return 'Discord'; },
-    getPath: function () { return ''; },
     getLocale: function () { return 'en-US'; },
     getOS: function () { return 'Windows'; },
-    getAppPath: function () { return ''; },
-    isPackaged: function () { return true; },
-    getSystemVersion: function () { return '10.0.26100'; },
-    getReleaseChannel: function () { return 'stable'; },
-    whenReady: function () { return Promise.resolve(); },
-    on: function () {}, once: function () {}, off: function () {},
-    removeListener: function () {}, removeAllListeners: function () {},
-    commandLine: { hasSwitch: function () { return false; }, getSwitchValue: function () { return ''; }, appendSwitch: function () {}, appendArgument: function () {} },
-    nativeTheme: { shouldUseDarkColors: function () { return true; }, themeSource: 'dark', on: function () {}, off: function () {}, once: function () {} },
+    isPackaged: true,
+    getSystemVersion: function () { return '__QP_OS_VERSION__'; },
+    getDefaultDoubleClickAction: function () { return 'maximize'; },
+    getPhoenixVersion: function () { return '0.0.0'; },
+    isPhoenixInstalled: function () { return false; },
+    getPreferredSystemLanguages: resolved(['en-US']),
+    whenReady: resolved(undefined),
     getLoginItemSettings: function () { return {}; },
-    setLoginItemSettings: function () {}, relaunch: function () {}, quit: function () {},
-    exit: function () {}, focus: function () {}, hide: function () {}, show: function () {}
-  });
-  window.DiscordNative = new Proxy({
-    process: proc, app: app,
-    nativeModules: any(), ipc: any(), window: any(), clipboard: any(),
-    screen: any(), powerMonitor: any(), powerSaveBlocker: any(),
-    safeStorage: any(), accessibility: any(), os: any(), upstream: any(),
-    remotePowerMonitor: any(), webUtils: any(), crashReporter: any(),
-    desktopCapturer: any(), session: any(), shell: any(), systemPreferences: any(),
-    tray: any(), menu: any(), dialog: any(), globalShortcut: any(),
-    protocol: any(), pushNotifications: any(), webContents: any(),
-    webFrameMain: any(), autoUpdater: any(), net: any()
-  }, {
-    get: function (t, k) {
-      if (k === Symbol.toPrimitive) return function () { return ''; };
-      if (k in t) return t[k];
-      return any();
-    }
-  });
-  window.__qmShimOk = 1;
-})();
-"""
-
-        /**
-         * Real Chrome exposes `window.chrome` — Discord's risk checks kill sessions from embedded
-         * Chromium that lack it. Injected on its own for pure-web mode (no DiscordNative).
-         */
-        const val CHROME_SHIM_JS = """
-(function () {
-  if (window.chrome) return;
-  window.chrome = {
-    app: { isInstalled: false, InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' }, RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' }, getDetails: function () { return null; }, getIsInstalled: function () { return false; }, installState: function (cb) { if (cb) cb('not_installed'); }, runningState: function () { return 'cannot_run'; } },
-    runtime: { OnInstalledReason: {}, OnRestartRequiredReason: {}, PlatformArch: {}, PlatformNaclArch: {}, PlatformOs: {}, RequestUpdateCheckStatus: {}, connect: function () { return { onMessage: { addListener: function () {} }, onDisconnect: { addListener: function () {} }, disconnect: function () {}, postMessage: function () {}, name: '' }; }, sendMessage: function () {}, id: undefined },
-    csi: function () { return { onloadT: Date.now(), pageT: 0, startE: Date.now(), tran: 15 }; },
-    loadTimes: function () { return { commitLoadTime: Date.now() / 1000, connectionInfo: 'h2', finishDocumentLoadTime: Date.now() / 1000, finishLoadTime: Date.now() / 1000, firstPaintAfterLoadTime: 0, firstPaintTime: Date.now() / 1000, navigationType: 'Other', npnNegotiatedProtocol: 'h2', requestTime: Date.now() / 1000, startLoadTime: Date.now() / 1000, wasAlternateProtocolAvailable: false, wasFetchedViaSpdy: true, wasNpnNegotiated: true }; }
+    setLoginItemSettings: noop,
+    getPath: function (name) {
+      var base = env.USERPROFILE;
+      if (name === 'videos') return Promise.resolve(base + '\\Videos');
+      if (name === 'temp') return Promise.resolve(env.TEMP);
+      if (name === 'userData') return Promise.resolve(env.APPDATA + '\\discord');
+      if (name === 'appData') return Promise.resolve(env.APPDATA);
+      if (name === 'sessionData') return Promise.resolve(env.APPDATA + '\\discord');
+      if (name === 'logs') return Promise.resolve(env.APPDATA + '\\discord\\logs');
+      if (name === 'downloads') return Promise.resolve(base + '\\Downloads');
+      if (name === 'home') return Promise.resolve(base);
+      if (name === 'crashDumps') return Promise.resolve(env.APPDATA + '\\discord\\crashDumps');
+      return Promise.resolve(base + '\\Documents');
+    },
+    getAppPath: function () { return 'C:\\Program Files\\Discord'; },
+    getOpenOnStart: resolved(false),
+    getSystemUIDirection: resolved('ltr'),
+    pauseFrameEvictor: noop, unpauseFrameEvictor: noop,
+    setBadgeCount: resolved(undefined),
+    relaunch: noop,
+    beginDistributionSwitch: resolved(undefined),
+    finishDistributionSwitch: resolved(undefined),
+    selectLauncherDistribution: resolved(undefined),
+    updatePhoenix: resolved(undefined),
+    dock: { setBadge: noop, bounce: noop },
+    commandLine: { hasSwitch: function () { return false; }, getSwitchValue: function () { return ''; }, appendSwitch: noop, appendArgument: noop },
+    nativeTheme: { shouldUseDarkColors: true, themeSource: 'dark', on: noop, off: noop, once: noop },
+    on: noop, once: noop, off: noop, removeListener: noop, removeAllListeners: noop
   };
+
+  var windowImpl = {
+    setProgressBar: noop, flashFrame: noop, focus: noop, blur: noop, minimize: noop,
+    maximize: noop, restore: noop, close: noop, showInactive: noop, setAlwaysOnTop: noop,
+    isAlwaysOnTop: function () { return false; }, setBackgroundThrottling: noop,
+    setFocusable: noop, setZoomFactor: noop, fullscreen: noop, setMinimumSize: noop,
+    getNativeHandle: function () { return 0; }, getMediaSourceId: function () { return ''; },
+    setFrameRate: noop, setContentProtection: noop, setWindowContentProtection: noop,
+    USE_OSX_NATIVE_TRAFFIC_LIGHTS: false,
+    webContents: {
+      setBackgroundThrottling: noop, on: noop, once: noop, off: noop,
+      removeListener: noop, removeAllListeners: noop, send: noop,
+      executeJavaScript: resolved(undefined), openDevTools: noop, closeDevTools: noop,
+      isDevToolsOpened: function () { return false; }
+    }
+  };
+
+  var crashReporterImpl = {
+    getMetadata: function () { return {}; },
+    triggerJSException: noop,
+    updateCrashReporter: noop,
+    getLastCrash: function () { return null; }
+  };
+
+  window.DiscordNative = {
+    process: {
+      platform: 'win32', arch: 'x64', type: 'renderer', env: env,
+      versions: { electron: '__QP_ELECTRON__', chrome: '__QP_CHROME__', node: '20.18.1', v8: '15.2' }
+    },
+    app: appImpl,
+    os: { release: '__QP_OS_VERSION__', arch: 'x64', appArch: 'x64', systemVersion: '__QP_OS_VERSION__', buildRevision: __QP_OS_BUILD_REV__ },
+    safeStorage: {
+      isEncryptionAvailable: function () { return false; },
+      decryptString: function (s) { return s; },
+      encryptString: function (s) { return s; }
+    },
+    nativeModules: {
+      requireModule: function (name) {
+        if (name === 'discord_utils') return discordUtilsStub;
+        throw new Error("Cannot find module '" + name + "'");
+      },
+      ensureModule: resolved(undefined),
+      hasUpdater: false
+    },
+    ipc: {
+      send: noop,
+      sendSync: function () { return undefined; },
+      invoke: resolved(undefined),
+      on: noop, once: noop, off: noop, removeListener: noop, removeAllListeners: noop,
+      setOnInputEventCallback: noop, sendToAll: noop
+    },
+    settings: {
+      get: function (key, def) {
+        return Promise.resolve(Object.prototype.hasOwnProperty.call(localSettings, key) ? localSettings[key] : def);
+      },
+      set: function (key, value) { localSettings[key] = value; return Promise.resolve(); }
+    },
+    fileManager: localFiles,
+    processUtils: processUtilsImpl,
+    crashReporter: crashReporterImpl,
+    window: windowImpl,
+    powerMonitor: {
+      on: noop, once: noop, off: noop, removeListener: noop, removeAllListeners: noop,
+      getSystemIdleTimeMs: function () { return 0; }
+    },
+    powerSaveBlocker: {
+      blockDisplaySleep: function () { return 1; },
+      unblockDisplaySleep: noop,
+      cleanupDisplaySleep: noop
+    },
+    gpuSettings: {
+      setChromiumSwitches: noop,
+      getEnableHardwareAcceleration: function () { return true; },
+      setEnableHardwareAcceleration: noop
+    },
+    hardware: {
+      getDisplayCount: resolved(1),
+      getDeviceInfo: resolved({ computerName: 'DESKTOP', model: '', type: 'DESKTOP' })
+    },
+    features: {
+      supports: function () { return false; },
+      supportsFeature: function () { return false; }
+    },
+    userDataCache: {
+      getCached: resolved(null),
+      cacheUserData: resolved(undefined),
+      deleteCache: noop
+    },
+    clipboard: {
+      copy: noop, cut: noop, paste: function () { return ''; }, read: function () { return ''; },
+      copyImage: noop, hasMixedContent: function () { return false; }
+    },
+    spellCheck: {
+      on: noop, off: noop, once: noop, removeListener: noop,
+      getAvailableLanguages: function (cb) { if (typeof cb === 'function') cb(['en-US']); return Promise.resolve(['en-US']); },
+      getEnabledLanguages: function (cb) { if (typeof cb === 'function') cb(['en-US']); return Promise.resolve(['en-US']); },
+      setEnabledLanguages: noop, setLearnedWords: noop, addWordToDictionary: noop
+    },
+    http: {
+      makeChunkedRequest: resolved(null),
+      getURL: resolved(null)
+    },
+    thumbar: { setThumbarButtons: noop },
+    webAuthn: undefined,
+    activityCapture: undefined,
+    clips: undefined,
+    desktopCapture: undefined
+  };
+  window.__qmShimOk = 1;
 })();
 """
 
@@ -508,116 +590,28 @@ class DiscordWebView {
         const val TOKEN_JS = """
 (function () {
   try {
-    var found = window.__qmTok || '';
-    if (!found) {
-      var chunk = window.webpackChunkdiscord_app;
-      if (chunk) {
-        chunk.push([[Symbol()], {}, function (req) {
-          for (var id in req.c) {
-            var e = req.c[id] && req.c[id].exports;
-            if (!e) continue;
-            var cands = [e, e.default, e.Z, e.ZP];
-            for (var i = 0; i < cands.length; i++) {
-              var c = cands[i];
-              if (c && typeof c.getToken === 'function') {
-                try { var t = c.getToken(); if (typeof t === 'string' && t.length > 20) { found = t; window.__qmTok = t; return; } } catch (x) {}
-              }
+    if (document.title.indexOf('QM_TOKEN:') === 0) return '';
+    var found = '';
+    var chunk = window.webpackChunkdiscord_app;
+    if (chunk) {
+      chunk.push([[Symbol()], {}, function (req) {
+        for (var id in req.c) {
+          var e = req.c[id] && req.c[id].exports;
+          if (!e) continue;
+          var cands = [e, e.default, e.Z, e.ZP];
+          for (var i = 0; i < cands.length; i++) {
+            var c = cands[i];
+            if (c && typeof c.getToken === 'function') {
+              try { var t = c.getToken(); if (typeof t === 'string' && t.length > 20) { found = t; return; } } catch (x) {}
             }
           }
-        }]);
-      }
+        }
+      }]);
     }
-    if (found) {
-      var x = '';
-      try { x = window.__qmXsp ? '|XSP:' + window.__qmXsp : ''; } catch (e) {}
-      var nt = 'QM_TOKEN:' + found + x;
-      if (document.title !== nt) document.title = nt;
-    }
+    if (found) document.title = 'QM_TOKEN:' + found;
     return found;
   } catch (e) { return ''; }
 })()
-"""
-
-        /**
-         * Captures the X-Super-Properties header the page sends on its API calls into window.__qmXsp,
-         * so [readToken] can log which client identity Discord classified this session as.
-         */
-        const val XSP_HOOK_JS = """
-(function () {
-  if (window.__qmXspHook) return; window.__qmXspHook = 1;
-  function grab(h) {
-    try {
-      var v = null;
-      if (h instanceof Headers) v = h.get('X-Super-Properties');
-      else if (Array.isArray(h)) { for (var i = 0; i < h.length; i++) { if (String(h[i][0]).toLowerCase() === 'x-super-properties') v = h[i][1]; } }
-      else { for (var k in h) { if (k && k.toLowerCase && k.toLowerCase() === 'x-super-properties') v = h[k]; } }
-      if (v && !window.__qmXsp) {
-        window.__qmXsp = v;
-        // Discord rewrites document.title constantly, so keep re-parking the XSP until a token
-        // title takes over — Java polls the title once a second.
-        setInterval(function () {
-          try {
-            if (window.__qmXsp && !window.__qmTok && document.title.indexOf('QM_XSP:') !== 0) {
-              document.title = 'QM_XSP:' + window.__qmXsp;
-            }
-          } catch (e) {}
-        }, 250);
-      }
-    } catch (e) {}
-  }
-  var of = window.fetch;
-  if (of) window.fetch = function () {
-    try { var a = arguments[1]; if (a && a.headers) grab(a.headers); } catch (e) {}
-    return of.apply(this, arguments);
-  };
-  var oo = XMLHttpRequest.prototype.open;
-  var os = XMLHttpRequest.prototype.setRequestHeader;
-  XMLHttpRequest.prototype.open = function () { this.__qmXhr = 1; return oo.apply(this, arguments); };
-  XMLHttpRequest.prototype.setRequestHeader = function (n, v) {
-    try { if (String(n).toLowerCase() === 'x-super-properties' && !window.__qmXsp) window.__qmXsp = v; } catch (e) {}
-    return os.apply(this, arguments);
-  };
-})();
-"""
-
-        /**
-         * Sockets to Discord's main gateway get a stub that never touches the network, so the signed-in
-         * web page can't hold a gateway session that would identify as the WEB client and poison the
-         * desktop session we're minting. Remote-auth (QR) and voice sockets pass through untouched.
-         */
-        const val GATEWAY_BLOCK_JS = """
-(function () {
-  if (window.__qmWs) return; window.__qmWs = 1;
-  var W = window.WebSocket;
-  var RE = /^gateway(-[a-z0-9-]+)?\.discord\.gg$/i;
-  function blocked(u) { try { return RE.test(new URL(String(u), location.href).hostname); } catch (e) { return false; } }
-  function stub(url) {
-    var t = new EventTarget();
-    t.url = String(url); t.readyState = 0; t.bufferedAmount = 0; t.extensions = ''; t.protocol = ''; t.binaryType = 'blob';
-    t.CONNECTING = 0; t.OPEN = 1; t.CLOSING = 2; t.CLOSED = 3;
-    ['open', 'message', 'error', 'close'].forEach(function (n) {
-      t['on' + n] = null;
-      t.addEventListener(n, function (e) { var h = t['on' + n]; if (typeof h === 'function') h.call(t, e); });
-    });
-    t.send = function () { throw new DOMException('Still in CONNECTING state', 'InvalidStateError'); };
-    t.close = function (code, reason) {
-      if (t.readyState >= 2) return;
-      t.readyState = 3;
-      setTimeout(function () {
-        var e = new Event('close'); e.code = code || 1000; e.reason = reason || ''; e.wasClean = true; t.dispatchEvent(e);
-      }, 0);
-    };
-    return t;
-  }
-  try {
-    window.WebSocket = new Proxy(W, {
-      construct: function (target, args, newTarget) {
-        if (blocked(args[0])) return stub(args[0]);
-        return Reflect.construct(target, args, newTarget);
-      }
-    });
-  } catch (e) {}
-})();
 """
     }
 }

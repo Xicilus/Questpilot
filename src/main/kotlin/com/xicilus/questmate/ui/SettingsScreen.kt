@@ -1,30 +1,29 @@
 ﻿package com.xicilus.questmate.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,15 +38,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xicilus.questmate.AppInfo
 import com.xicilus.questmate.DesktopViewModel
 import com.xicilus.questmate.core.Updater
+import com.xicilus.questmate.data.Profile
 import com.xicilus.questmate.data.RunInterval
+import com.xicilus.questmate.data.Settings
 import com.xicilus.questmate.data.ThemeMode
-import kotlin.math.roundToInt
+import java.io.File
+import javax.swing.JFileChooser
+import javax.swing.filechooser.FileNameExtensionFilter
 
 @Composable
 fun SettingsScreen(
@@ -55,6 +58,19 @@ fun SettingsScreen(
     onLogin: () -> Unit,
     onLicense: () -> Unit
 ) {
+    val pickWallpaper = {
+        // The native Windows file window (File Explorer), not Swing's chooser.
+        val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Choose a background image", java.awt.FileDialog.LOAD)
+        dialog.file = "*.jpg;*.jpeg;*.jfif;*.png;*.webp;*.bmp;*.gif"
+        dialog.isVisible = true
+        val name = dialog.file
+        if (name != null) {
+            vm.updateSettings { it.copy(backgroundImage = File(dialog.directory, name).absolutePath) }
+        }
+        dialog.dispose()
+    }
+    val clearWallpaper = { vm.updateSettings { it.copy(backgroundImage = null) } }
+
     val s by vm.settings.collectAsState()
     val profile by vm.profile.collectAsState()
     val accounts by vm.accounts.collectAsState()
@@ -67,224 +83,181 @@ fun SettingsScreen(
     var webhookDialog by remember { mutableStateOf(false) }
     var adjustDialog by remember { mutableStateOf(false) }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 24.dp)
-    ) {
-        item { Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val hPad = if (maxWidth < 760.dp) 20.dp else 28.dp
+        val twoColumn = maxWidth >= 900.dp
 
-        // ── Appearance ──
-        item {
-            AppCard {
-                SectionTitle("Appearance")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(ThemeMode.DARK to "Dark", ThemeMode.LIGHT to "Light", ThemeMode.SYSTEM to "System").forEach { (mode, label) ->
-                        FilterChip(
-                            selected = s.theme == mode,
-                            onClick = { vm.updateSettings { it.copy(theme = mode) } },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // ── Quests ──
-        item {
-            AppCard {
-                SectionTitle("Quests")
-                ToggleRow("Run automatically", "Every ${RunInterval.label(s.intervalHours)} while the app is open", s.autoRun) { on ->
-                    vm.updateSettings { it.copy(autoRun = on) }
-                }
-                OutlinedButton(
-                    onClick = { adjustDialog = true },
-                    enabled = s.autoRun,
-                    shape = RoundedCornerShape(12.dp)
-                ) { Text("Adjust") }
-                VSpace(6)
-                HorizontalDivider(color = cs.outlineVariant)
-                ToggleRow("Orb quests only", "Skip quests that don't pay Orbs", s.orbsOnly) { on ->
-                    vm.updateSettings { it.copy(orbsOnly = on) }
-                }
-                HorizontalDivider(color = cs.outlineVariant)
-                ToggleRow("Notifications", "When a quest is completed and for sign-in alerts", s.notify) { on ->
-                    vm.updateSettings { it.copy(notify = on) }
-                }
-                HorizontalDivider(color = cs.outlineVariant)
-                ToggleRow("Detailed log", "Record requests, connection steps and progress. Tokens are never logged", s.verboseLog) { on ->
-                    vm.updateSettings { it.copy(verboseLog = on) }
-                }
-            }
-        }
-
-        // ── Webhook ──
-        item {
-            AppCard {
-                SectionTitle("Discord webhook")
-                Text(
-                    if (hasWebhook) {
-                        "A webhook is saved. Finished quests are posted to it."
-                    } else {
-                        "Optional: post finished quests to a channel of your server."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant
-                )
-                VSpace(12)
-                OutlinedButton(
-                    onClick = { webhookDialog = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) { Text(if (hasWebhook) "Replace or remove" else "Add webhook") }
-            }
-        }
-
-        // ── Updates ──
-        item {
-            AppCard {
-                SectionTitle("Updates")
-                ToggleRow("Check for updates", "Installed: ${Updater.currentVersion()}", s.checkUpdates) { on ->
-                    vm.updateSettings { it.copy(checkUpdates = on) }
-                }
-                VSpace(4)
-                UpdateControls(
-                    state = update,
-                    onCheck = { vm.checkUpdates() },
-                    onUpdate = { info -> vm.startUpdate(info) }
-                )
-            }
-        }
-
-        // ── Open source ──
-        item {
-            AppCard {
-                SectionTitle("Open source")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("QuestPilot on GitHub", style = MaterialTheme.typography.bodyLarge)
-                        Text("Source code, issues and releases", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    }
-                }
-                VSpace(12)
-                OutlinedButton(
-                    onClick = { uriHandler.openUri(AppInfo.REPO_URL) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) { Text("Open repository") }
-                VSpace(4)
-                HorizontalDivider(color = cs.outlineVariant)
-                Row(
-                    Modifier.fillMaxWidth().clickable(onClick = onLicense).padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("License", style = MaterialTheme.typography.bodyLarge)
-                        Text(AppInfo.LICENSE_NAME, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    }
-                    Text("›", style = MaterialTheme.typography.titleLarge, color = cs.onSurfaceVariant)
-                }
-            }
-        }
-
-        // ── Account ──
-        item {
-            AppCard {
-                SectionTitle("Account")
-                Text(
-                    profile?.let { "Signed in as ${it.username}" } ?: "Not signed in",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant
-                )
-                VSpace(12)
-                OutlinedButton(
-                    onClick = onLogin,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) { Text(if (profile != null) "Add account" else "Connect Discord") }
-                if (profile != null) {
-                    TextButton(onClick = { confirmLogout = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Sign out & delete token", color = cs.error)
-                    }
-                }
-            }
-        }
-
-        // ── Saved accounts ──
-        if (accounts.isNotEmpty()) {
-            item {
-                AppCard {
-                    SectionTitle("Saved accounts")
-                    accounts.forEach { a ->
-                        val active = a.id == profile?.id
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier.size(34.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.15f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    a.username.take(1).uppercase(),
-                                    color = cs.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                            HSpace(12)
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    a.username,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    (if (active) "Active" else "Saved") + " · via " + vm.signInMethod(a),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) cs.primary else cs.onSurfaceVariant
-                                )
-                            }
-                            if (!active) {
-                                TextButton(onClick = { vm.switchAccount(a) }) { Text("Switch") }
-                                TextButton(onClick = { vm.removeAccount(a) }) { Text("Remove", color = cs.error) }
-                            }
-                        }
-                    }
-                    if (running) {
-                        Text(
-                            "A run in progress keeps going on its own account — switches apply to the next run.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Text(
-                "QuestPilot ${Updater.currentVersion()} (desktop) · your token is stored encrypted here and only sent to Discord",
-                style = MaterialTheme.typography.labelMedium,
-                color = cs.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp)
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = hPad)
+                .padding(top = 26.dp, bottom = 28.dp)
+        ) {
+            PageHeader(
+                title = "Settings",
+                subtitle = "Customize your run, notifications, appearance and more."
             )
+            Spacer(Modifier.height(18.dp))
+
+            if (twoColumn) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    Column(
+                        Modifier.weight(1.08f),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        QuestsCard(
+                            settings = s,
+                            onAutoRun = { on -> vm.updateSettings { it.copy(autoRun = on) } },
+                            onAdjust = { adjustDialog = true },
+                            onOrbsOnly = { on -> vm.updateSettings { it.copy(orbsOnly = on) } },
+                            onNotify = { on -> vm.updateSettings { it.copy(notify = on) } },
+                            onVerboseLog = { on -> vm.updateSettings { it.copy(verboseLog = on) } }
+                        )
+                        WebhookCard(hasWebhook = hasWebhook, onOpen = { webhookDialog = true })
+                        UpdatesCard(
+                            settings = s,
+                            update = update,
+                            onCheckToggle = { on -> vm.updateSettings { it.copy(checkUpdates = on) } },
+                            onCheckNow = { vm.checkUpdates() },
+                            onUpdate = { info -> vm.startUpdate(info) }
+                        )
+                        OpenSourceCard(onOpenRepository = { uriHandler.openUri(AppInfo.REPO_URL) }, onLicense = onLicense)
+                    }
+                    Column(
+                        Modifier.weight(0.92f),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        AppearanceCard(
+                            theme = s.theme,
+                            backgroundImage = s.backgroundImage,
+                            gradient = s.gradient,
+                            accent = s.accent,
+                            onAccent = { a -> vm.updateSettings { it.copy(accent = a) } },
+                            frosted = s.frosted,
+                            liquid = s.liquidGlass,
+                            onLiquid = { l -> vm.updateSettings { it.copy(liquidGlass = l) } },
+                            glassOutline = s.glassOutline,
+                            onGlassOutline = { o -> vm.updateSettings { it.copy(glassOutline = o) } },
+                            onFrosted = { f -> vm.updateSettings { it.copy(frosted = f) } },
+                            onGradient = { g -> vm.updateSettings { it.copy(gradient = g) } },
+                            onTheme = { mode -> vm.updateSettings { it.copy(theme = mode) } },
+                            onPickWallpaper = pickWallpaper,
+                            onClearWallpaper = clearWallpaper,
+                            glassBlurOnly = s.glassBlurOnly,
+                            onGlassBlurOnly = { b -> vm.updateSettings { it.copy(glassBlurOnly = b) } }
+                        )
+                        AccountCard(
+                            profile = profile,
+                            onLogin = onLogin,
+                            onSignOut = { confirmLogout = true }
+                        )
+                        if (accounts.isNotEmpty()) {
+                            SavedAccountsCard(
+                                accounts = accounts,
+                                profile = profile,
+                                running = running,
+                                onSwitch = { a -> vm.switchAccount(a) },
+                                onRemove = { a -> vm.removeAccount(a) }
+                            )
+                        }
+                        SettingsFooter()
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    AppearanceCard(
+                        theme = s.theme,
+                        backgroundImage = s.backgroundImage,
+                        gradient = s.gradient,
+                        accent = s.accent,
+                        onAccent = { a -> vm.updateSettings { it.copy(accent = a) } },
+                        frosted = s.frosted,
+                        liquid = s.liquidGlass,
+                        onLiquid = { l -> vm.updateSettings { it.copy(liquidGlass = l) } },
+                        glassOutline = s.glassOutline,
+                        onGlassOutline = { o -> vm.updateSettings { it.copy(glassOutline = o) } },
+                        onFrosted = { f -> vm.updateSettings { it.copy(frosted = f) } },
+                        onGradient = { g -> vm.updateSettings { it.copy(gradient = g) } },
+                        onTheme = { mode -> vm.updateSettings { it.copy(theme = mode) } },
+                        onPickWallpaper = pickWallpaper,
+                        onClearWallpaper = clearWallpaper,
+                        glassBlurOnly = s.glassBlurOnly,
+                        onGlassBlurOnly = { b -> vm.updateSettings { it.copy(glassBlurOnly = b) } }
+                    )
+                    QuestsCard(
+                        settings = s,
+                        onAutoRun = { on -> vm.updateSettings { it.copy(autoRun = on) } },
+                        onAdjust = { adjustDialog = true },
+                        onOrbsOnly = { on -> vm.updateSettings { it.copy(orbsOnly = on) } },
+                        onNotify = { on -> vm.updateSettings { it.copy(notify = on) } },
+                        onVerboseLog = { on -> vm.updateSettings { it.copy(verboseLog = on) } }
+                    )
+                    WebhookCard(hasWebhook = hasWebhook, onOpen = { webhookDialog = true })
+                    UpdatesCard(
+                        settings = s,
+                        update = update,
+                        onCheckToggle = { on -> vm.updateSettings { it.copy(checkUpdates = on) } },
+                        onCheckNow = { vm.checkUpdates() },
+                        onUpdate = { info -> vm.startUpdate(info) }
+                    )
+                    OpenSourceCard(onOpenRepository = { uriHandler.openUri(AppInfo.REPO_URL) }, onLicense = onLicense)
+                    AccountCard(profile = profile, onLogin = onLogin, onSignOut = { confirmLogout = true })
+                    if (accounts.isNotEmpty()) {
+                        SavedAccountsCard(
+                            accounts = accounts,
+                            profile = profile,
+                            running = running,
+                            onSwitch = { a -> vm.switchAccount(a) },
+                            onRemove = { a -> vm.removeAccount(a) }
+                        )
+                    }
+                    SettingsFooter()
+                }
+            }
         }
     }
 
     if (confirmLogout) {
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
-            title = { Text("Sign out?") },
-            text = { Text("Your saved token will be deleted. Automatic runs stop until you sign in again.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.signOut()
-                    confirmLogout = false
-                }) { Text("Sign out", color = cs.error) }
+            shape = RoundedCornerShape(16.dp),
+            containerColor = cs.surfaceContainerHigh,
+            titleContentColor = cs.onSurface,
+            textContentColor = cs.onSurfaceVariant,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(AppIcons.Power, cs.error, size = 38.dp, shapeRadius = 12.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Sign out?", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } }
+            text = {
+                Text(
+                    "Your saved token will be deleted. Automatic runs stop until you sign in again.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                GradientButton(
+                    text = "Sign out",
+                    onClick = {
+                        vm.signOut()
+                        confirmLogout = false
+                    },
+                    height = 40.dp,
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLogout = false }) {
+                    Text("Cancel", color = cs.onSurfaceVariant)
+                }
+            }
         )
     }
 
@@ -304,157 +277,545 @@ fun SettingsScreen(
     }
 }
 
-/** Slider that snaps to the allowed run intervals; 3 days is marked as recommended. */
 @Composable
-private fun IntervalDialog(current: Int, onSave: (Int) -> Unit, onCancel: () -> Unit) {
+private fun AppearanceCard(
+    theme: ThemeMode,
+    backgroundImage: String?,
+    gradient: String?,
+    accent: String?,
+    onAccent: (String?) -> Unit,
+    frosted: Boolean,
+    liquid: Boolean,
+    onLiquid: (Boolean) -> Unit,
+    glassOutline: Boolean,
+    onGlassOutline: (Boolean) -> Unit,
+    onFrosted: (Boolean) -> Unit,
+    onGradient: (String?) -> Unit,
+    onTheme: (ThemeMode) -> Unit,
+    onPickWallpaper: () -> Unit,
+    onClearWallpaper: () -> Unit,
+    glassBlurOnly: Boolean,
+    onGlassBlurOnly: (Boolean) -> Unit
+) {
     val cs = MaterialTheme.colorScheme
-    val options = RunInterval.OPTIONS
-    var index by remember { mutableStateOf(options.indexOf(current).coerceAtLeast(0).toFloat()) }
-    val hours = options[index.roundToInt().coerceIn(0, options.lastIndex)]
-
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text("Run every…") },
-        text = {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(RunInterval.label(hours), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    if (hours == RunInterval.RECOMMENDED) {
-                        HSpace(10)
-                        Pill("RECOMMENDED", LocalExtra.current.success)
-                    }
-                }
-                VSpace(8)
-                Slider(
-                    value = index,
-                    onValueChange = { index = it.roundToInt().toFloat() },
-                    valueRange = 0f..options.lastIndex.toFloat(),
-                    steps = options.size - 2
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    options.forEach { h ->
-                        Text(
-                            RunInterval.short(h),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (h == RunInterval.RECOMMENDED) FontWeight.Bold else FontWeight.Normal,
-                            color = if (h == hours) cs.primary else cs.onSurfaceVariant
-                        )
-                    }
-                }
-                VSpace(10)
+    AppCard(Modifier.fillMaxWidth()) {
+        CardHeader(
+            icon = AppIcons.Sun,
+            title = "Appearance",
+            subtitle = "Theme and background for the dashboard."
+        )
+        Spacer(Modifier.height(14.dp))
+        SegmentedControl(
+            options = listOf(
+                ThemeMode.DARK to "Dark",
+                ThemeMode.LIGHT to "Light",
+                ThemeMode.SYSTEM to "System"
+            ),
+            selected = theme,
+            onSelect = onTheme,
+            modifier = Modifier.fillMaxWidth(),
+            icons = mapOf(
+                ThemeMode.DARK to AppIcons.Moon,
+                ThemeMode.LIGHT to AppIcons.Sun,
+                ThemeMode.SYSTEM to AppIcons.Monitor
+            )
+        )
+        Spacer(Modifier.height(16.dp))
+        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.8f))
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    "3 days is recommended: quests last about a week, so this catches each one without checking more than needed.",
+                    "Background image",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    backgroundImage?.let { File(it).name } ?: "None — solid background",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (backgroundImage != null) {
+                SoftButton(
+                    text = "Remove",
+                    onClick = onClearWallpaper,
+                    height = 34.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    fontSize = 12.sp,
+                    tint = cs.onSurfaceVariant,
+                    containerColor = Color.Transparent,
+                    borderColor = cs.outlineVariant
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            SoftButton(
+                text = if (backgroundImage != null) "Change" else "Choose…",
+                onClick = onPickWallpaper,
+                icon = AppIcons.Download,
+                height = 34.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                fontSize = 12.sp,
+                tint = BrandPurple,
+                containerColor = BrandPurple.copy(alpha = 0.10f),
+                borderColor = BrandPurple.copy(alpha = 0.24f)
+            )
+        }
+        if (backgroundImage != null && !liquid) {
+            ToggleRow(
+                title = "Frosted glass",
+                subtitle = "Soft blur behind cards and the sidebar",
+                checked = frosted,
+                onChange = onFrosted
+            )
+        }
+        if (backgroundImage != null || gradient != null) {
+            ToggleRow(
+                title = "Liquid glass",
+                subtitle = "Panels bend and blur the background; replaces frosted glass",
+                checked = liquid,
+                onChange = onLiquid
+            )
+            if (liquid) {
+                ToggleRow(
+                    title = "Blur only",
+                    subtitle = "Soft blur with a plain light or dark shade, no colour",
+                    checked = glassBlurOnly,
+                    onChange = onGlassBlurOnly
+                )
+                ToggleRow(
+                    title = "Glass outline",
+                    subtitle = "Lit rim around the glass panels",
+                    checked = glassOutline,
+                    onChange = onGlassOutline
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        AccentPicker(accent, onAccent)
+        Spacer(Modifier.height(8.dp))
+        GradientPicker(gradient, onGradient)
+    }
+}
+
+@Composable
+private fun QuestsCard(
+    settings: Settings,
+    onAutoRun: (Boolean) -> Unit,
+    onAdjust: () -> Unit,
+    onOrbsOnly: (Boolean) -> Unit,
+    onNotify: (Boolean) -> Unit,
+    onVerboseLog: (Boolean) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val extra = LocalExtra.current
+    AppCard(Modifier.fillMaxWidth()) {
+        CardHeader(
+            icon = AppIcons.Bolt,
+            title = "Quests",
+            subtitle = "How quests are picked and run.",
+            tint = extra.gold
+        )
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.7f))
+        Spacer(Modifier.height(4.dp))
+        // Laid out like the switch rows, so icons, text and controls line up.
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 9.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconBadge(AppIcons.Clock, BrandPurple, size = 36.dp, iconSize = 17.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Run interval",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurface
+                )
+                Text(
+                    "Every ${RunInterval.label(settings.intervalHours)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant
                 )
             }
-        },
-        confirmButton = { TextButton(onClick = { onSave(hours) }) { Text("Save") } },
-        dismissButton = {
-            Row {
-                if (hours != RunInterval.RECOMMENDED) {
-                    TextButton(onClick = { index = options.indexOf(RunInterval.RECOMMENDED).toFloat() }) { Text("Use recommended") }
-                }
-                TextButton(onClick = onCancel) { Text("Cancel") }
-            }
+            Spacer(Modifier.width(12.dp))
+            SoftButton(
+                text = "Adjust",
+                onClick = onAdjust,
+                modifier = Modifier.width(64.dp),
+                enabled = settings.autoRun,
+                height = 30.dp,
+                contentPadding = PaddingValues(0.dp),
+                fontSize = 12.sp,
+                shape = RoundedCornerShape(10.dp),
+                tint = BrandPurple,
+                containerColor = BrandPurple.copy(alpha = 0.10f),
+                borderColor = BrandPurple.copy(alpha = 0.24f)
+            )
         }
-    )
+        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = cs.outlineVariant.copy(alpha = 0.7f))
+        ToggleRow(
+            title = "Run automatically",
+            subtitle = "Runs quests on a schedule while the app is open",
+            checked = settings.autoRun,
+            icon = AppIcons.Refresh,
+            onChange = onAutoRun
+        )
+        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = cs.outlineVariant.copy(alpha = 0.7f))
+        ToggleRow(
+            title = "Orb quests only",
+            subtitle = "Skip quests that don't pay Orbs",
+            checked = settings.orbsOnly,
+            icon = AppIcons.Orb,
+            iconTint = BrandPurple,
+            onChange = onOrbsOnly
+        )
+        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = cs.outlineVariant.copy(alpha = 0.7f))
+        ToggleRow(
+            title = "Notifications",
+            subtitle = "When a quest is completed and for sign-in alerts",
+            checked = settings.notify,
+            icon = AppIcons.Bell,
+            iconTint = extra.cyan,
+            onChange = onNotify
+        )
+        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = cs.outlineVariant.copy(alpha = 0.7f))
+        ToggleRow(
+            title = "Detailed log",
+            subtitle = "Record requests, connection steps and progress. Tokens are never logged",
+            checked = settings.verboseLog,
+            icon = AppIcons.Terminal,
+            iconTint = extra.violet,
+            onChange = onVerboseLog
+        )
+    }
 }
 
 @Composable
-private fun WebhookDialog(vm: DesktopViewModel, hasWebhook: Boolean, onClose: () -> Unit) {
-    var url by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = { if (!busy) onClose() },
-        title = { Text("Discord webhook") },
-        text = {
-            Column {
-                Text(
-                    "Server Settings → Integrations → Webhooks. The URL is stored encrypted and is never shown again.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                VSpace(10)
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = {
-                        url = it
-                        error = null
-                    },
-                    singleLine = true,
-                    label = { Text(if (hasWebhook) "New webhook URL" else "Webhook URL") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    isError = error != null,
-                    supportingText = error?.let { { Text(it) } },
-                    modifier = Modifier.fillMaxWidth()
+private fun WebhookCard(hasWebhook: Boolean, onOpen: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val extra = LocalExtra.current
+    AppCard(Modifier.fillMaxWidth()) {
+        CardHeader(
+            icon = AppIcons.Message,
+            title = "Discord webhook",
+            subtitle = if (hasWebhook) {
+                "A webhook is saved. Finished quests are posted to it."
+            } else {
+                "Optional: post finished quests to a channel of your server."
+            },
+            tint = extra.violet,
+            trailing = {
+                Pill(
+                    text = if (hasWebhook) "Connected" else "Not set",
+                    color = if (hasWebhook) extra.success else cs.onSurfaceVariant
                 )
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = url.isNotBlank() && !busy,
-                onClick = {
-                    busy = true
-                    vm.saveWebhook(url) { problem ->
-                        busy = false
-                        if (problem == null) onClose() else error = problem
+        )
+        Spacer(Modifier.height(14.dp))
+        SoftButton(
+            text = if (hasWebhook) "Replace or remove" else "Add webhook",
+            onClick = onOpen,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+            icon = if (hasWebhook) AppIcons.Settings else AppIcons.Plus,
+            tint = BrandPurple,
+            containerColor = BrandPurple.copy(alpha = 0.09f),
+            borderColor = BrandPurple.copy(alpha = 0.24f)
+        )
+    }
+}
+
+@Composable
+private fun UpdatesCard(
+    settings: Settings,
+    update: com.xicilus.questmate.core.UpdateState,
+    onCheckToggle: (Boolean) -> Unit,
+    onCheckNow: () -> Unit,
+    onUpdate: (com.xicilus.questmate.core.UpdateInfo) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val extra = LocalExtra.current
+    AppCard(Modifier.fillMaxWidth()) {
+        CardHeader(
+            icon = AppIcons.Refresh,
+            title = "Updates",
+            subtitle = "Keep QuestPilot up to date.",
+            tint = extra.cyan,
+            trailing = { Pill("v${Updater.currentVersion()}", BrandPurple) }
+        )
+        Spacer(Modifier.height(8.dp))
+        ToggleRow(
+            title = "Check for updates",
+            subtitle = "Installed: ${Updater.currentVersion()}",
+            checked = settings.checkUpdates,
+            icon = AppIcons.Download,
+            iconTint = extra.cyan,
+            onChange = onCheckToggle
+        )
+        Spacer(Modifier.height(8.dp))
+        UpdateControls(state = update, onCheck = onCheckNow, onUpdate = onUpdate)
+    }
+}
+
+@Composable
+private fun OpenSourceCard(onOpenRepository: () -> Unit, onLicense: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val extra = LocalExtra.current
+    AppCard(Modifier.fillMaxWidth()) {
+        CardHeader(
+            icon = AppIcons.Code,
+            title = "Open source",
+            subtitle = "Free and open source under the GPL.",
+            tint = extra.violet
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "QuestPilot on GitHub",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurface
+                )
+                Text(
+                    "Source code, issues and releases",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        SoftButton(
+            text = "Open repository",
+            onClick = onOpenRepository,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+            icon = AppIcons.ExternalLink,
+            tint = BrandPurple,
+            containerColor = BrandPurple.copy(alpha = 0.08f),
+            borderColor = BrandPurple.copy(alpha = 0.22f)
+        )
+        Spacer(Modifier.height(6.dp))
+        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.8f))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .liquid(PillShape)
+                .clip(PillShape)
+                .clickable(onClick = onLicense)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "License",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurface
+                )
+                Text(
+                    AppInfo.LICENSE_NAME,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+            }
+            Icon(
+                AppIcons.ChevronRight,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountCard(profile: Profile?, onLogin: () -> Unit, onSignOut: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val extra = LocalExtra.current
+    AppCard(Modifier.fillMaxWidth(), stretch = true) {
+        CardHeader(
+            icon = AppIcons.Users,
+            title = "Account",
+            subtitle = "The Discord account QuestPilot is using.",
+            tint = BrandPurple
+        )
+        Spacer(Modifier.height(14.dp))
+        if (profile != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AccountAvatar(profile.username, size = 42.dp, highlighted = true)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Signed in as ${profile.username}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Dot(extra.success, 6)
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "Active account",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extra.success
+                        )
                     }
                 }
-            ) { Text(if (busy) "Testing…" else "Save") }
-        },
-        dismissButton = {
-            Row {
-                if (hasWebhook) {
-                    TextButton(onClick = {
-                        vm.removeWebhook()
-                        onClose()
-                    }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
-                }
-                TextButton(onClick = onClose, enabled = !busy) { Text("Cancel") }
             }
+        } else {
+            Text(
+                "Not signed in",
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant
+            )
         }
-    )
+        Spacer(Modifier.height(14.dp))
+        SoftButton(
+            text = if (profile != null) "Add account" else "Connect Discord",
+            onClick = onLogin,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+            icon = AppIcons.Plus,
+            tint = BrandPurple,
+            containerColor = BrandPurple.copy(alpha = 0.10f),
+            borderColor = BrandPurple.copy(alpha = 0.25f)
+        )
+        if (profile != null) {
+            Spacer(Modifier.height(8.dp))
+            SoftButton(
+                text = "Sign out & delete token",
+                onClick = onSignOut,
+                modifier = Modifier.fillMaxWidth(),
+                height = 42.dp,
+                icon = AppIcons.Power,
+                tint = cs.error,
+                containerColor = cs.error.copy(alpha = 0.07f),
+                borderColor = cs.error.copy(alpha = 0.20f)
+            )
+        }
+    }
 }
 
 @Composable
-internal fun SectionTitle(text: String, color: Color = MaterialTheme.colorScheme.primary) {
-    Text(
-        text.uppercase(),
-        style = MaterialTheme.typography.labelMedium,
-        color = color,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 1.sp
-    )
-    VSpace(6)
-}
-
-@Composable
-internal fun ToggleRow(
-    title: String,
-    subtitle: String?,
-    checked: Boolean,
-    dot: Color? = null,
-    onChange: (Boolean) -> Unit
+private fun SavedAccountsCard(
+    accounts: List<Profile>,
+    profile: Profile?,
+    running: Boolean,
+    onSwitch: (Profile) -> Unit,
+    onRemove: (Profile) -> Unit
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable { onChange(!checked) }
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (dot != null) {
-            Dot(dot)
-            HSpace(12)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val cs = MaterialTheme.colorScheme
+    val extra = LocalExtra.current
+    AppCard(Modifier.fillMaxWidth(), stretch = true) {
+        CardHeader(
+            icon = AppIcons.Users,
+            title = "Saved accounts",
+            subtitle = "${accounts.size} saved on this device",
+            tint = extra.violet
+        )
+        Spacer(Modifier.height(8.dp))
+        accounts.forEachIndexed { index, account ->
+            val active = account.id == profile?.id
+            if (index > 0) {
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.6f))
+            }
+            Row(
+                // Even space all round the avatar, so it sits neatly inside the pill's rounded end.
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).liquid(PillShape).padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AccountAvatar(account.username, size = 38.dp, highlighted = active)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        account.username,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(1.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Dot(if (active) extra.success else cs.onSurfaceVariant, 5)
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (active) "Active" else "Saved",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) extra.success else cs.onSurfaceVariant
+                        )
+                    }
+                }
+                if (!active) {
+                    Spacer(Modifier.width(6.dp))
+                    SoftButton(
+                        text = "Switch",
+                        onClick = { onSwitch(account) },
+                        enabled = !running,
+                        height = 32.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        fontSize = 12.sp,
+                        shape = RoundedCornerShape(10.dp),
+                        tint = BrandPurple,
+                        containerColor = BrandPurple.copy(alpha = 0.11f),
+                        borderColor = BrandPurple.copy(alpha = 0.24f)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    SoftButton(
+                        text = "Remove",
+                        onClick = { onRemove(account) },
+                        enabled = !running,
+                        height = 32.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        fontSize = 12.sp,
+                        shape = RoundedCornerShape(10.dp),
+                        tint = cs.error,
+                        containerColor = cs.error.copy(alpha = 0.08f),
+                        borderColor = cs.error.copy(alpha = 0.22f)
+                    )
+                }
             }
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        if (running) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Stop the run before switching accounts.",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsFooter() {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            AppIcons.Shield,
+            contentDescription = null,
+            tint = cs.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp).size(15.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "QuestPilot ${Updater.currentVersion()} (desktop) · your token is stored encrypted here and only sent to Discord",
+            style = MaterialTheme.typography.labelSmall,
+            lineHeight = 17.sp,
+            color = cs.onSurfaceVariant
+        )
     }
 }

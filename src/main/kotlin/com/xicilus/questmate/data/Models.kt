@@ -15,7 +15,23 @@ data class Settings(
     val notify: Boolean = true,
     val checkUpdates: Boolean = true,
     /** Record requests, connection steps and progress in the log. Tokens are never logged either way. */
-    val verboseLog: Boolean = true
+    val verboseLog: Boolean = true,
+    /** Optional path to a custom background image shown behind the dashboard. */
+    val backgroundImage: String? = null,
+    /** Three hex colours like "6470F3,A558E8,EB459E", or null for no gradient. */
+    val gradient: String? = null,
+    /** Accent colour as hex, or null for the default purple. */
+    val accent: String? = null,
+    /** Closing or minimizing hides the window in the system tray. */
+    val runInBackground: Boolean = false,
+    /** Frosted cards and sidebar over a custom background image. */
+    val frosted: Boolean = false,
+    /** Panels bend and blur the background behind them. */
+    val liquidGlass: Boolean = false,
+    /** The lit rim around liquid glass panels. */
+    val glassOutline: Boolean = true,
+    /** Liquid glass as plain blur, with no colour tint. */
+    val glassBlurOnly: Boolean = false
 )
 
 /** The Discord account that is signed in. The token itself never leaves the encrypted store. */
@@ -30,22 +46,20 @@ fun JSONObject.userDisplayName(): String =
         .firstNotNullOfOrNull { key -> if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() } }
         .orEmpty()
 
-/** One finished quest, for the Activity tab. [accountId] is the Discord account it ran for (null on old records). */
-data class QuestRecord(val at: Long, val user: String, val name: String, val reward: String?, val accountId: String? = null) {
+/** One finished quest, for the Activity tab. */
+data class QuestRecord(val at: Long, val user: String, val name: String, val reward: String?) {
     fun toJson(): JSONObject = JSONObject()
         .put("at", at)
         .put("user", user)
         .put("name", name)
         .put("reward", reward ?: JSONObject.NULL)
-        .apply { if (accountId != null) put("account", accountId) }
 
     companion object {
         fun fromJson(o: JSONObject) = QuestRecord(
             at = o.optLong("at"),
             user = o.optString("user"),
             name = o.optString("name"),
-            reward = o.optString("reward").takeIf { it.isNotEmpty() && it != "null" },
-            accountId = o.optString("account").takeIf { it.isNotEmpty() }
+            reward = o.optString("reward").takeIf { it.isNotEmpty() && it != "null" }
         )
 
         fun listToJson(list: List<QuestRecord>): String = JSONArray().also { a -> list.forEach { a.put(it.toJson()) } }.toString()

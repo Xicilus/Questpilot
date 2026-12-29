@@ -32,9 +32,7 @@ class Gateway(
     /** Called with the installation_id Discord sends in READY (only when it had none, or rejected ours). */
     private val onInstallation: (String) -> Unit = {},
     /** Called with the fresh qos_token from READY, or null when Discord turned the stored one down. */
-    private val onQos: (String?) -> Unit = {},
-    /** Client identity the session was minted with — the handshake and identify must match it. */
-    private val identity: DiscordConfig.Identity = DiscordConfig.Identity.DESKTOP
+    private val onQos: (String?) -> Unit = {}
 ) {
     init {
         Redactor.register(token)
@@ -223,22 +221,12 @@ class Gateway(
         val req = Request.Builder()
             .url("$base/?$query")
             .apply {
-                header("User-Agent", DiscordConfig.agent(identity))
+                header("User-Agent", DiscordConfig.agent)
                 header("Origin", "https://discord.com")
                 header("Accept-Language", DiscordLocale.acceptLanguagePrimary)
                 header("Accept-Encoding", ClientConfig.current.static.acceptEncoding)
                 header("Cache-Control", "no-cache")
                 header("Pragma", "no-cache")
-                if (identity == DiscordConfig.Identity.WEB) {
-                    // The web client upgrades with browser fetch headers and Chrome client hints.
-                    header("Accept", "*/*")
-                    header("Sec-Fetch-Dest", "websocket")
-                    header("Sec-Fetch-Mode", "websocket")
-                    header("Sec-Fetch-Site", "cross-site")
-                    header("sec-ch-ua", DiscordConfig.webSecChUa)
-                    header("sec-ch-ua-mobile", "?0")
-                    header("sec-ch-ua-platform", "\"${DeviceProfile.CH_PLATFORM}\"")
-                }
             }
             .build()
         ws = client.newWebSocket(
@@ -413,7 +401,7 @@ class Gateway(
         JSONObject()
             .put("token", token)
             .put("capabilities", DiscordConfig.capabilities)
-            .put("properties", DiscordConfig.gatewayProps(installationId, identity))
+            .put("properties", DiscordConfig.gatewayProps(installationId))
             .put(
                 "presence",
                 JSONObject().put("status", "unknown").put("since", 0).put("activities", org.json.JSONArray()).put("afk", false)

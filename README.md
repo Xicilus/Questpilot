@@ -30,10 +30,6 @@ QuestPilot is a desktop port of the idea behind [Quest Mate](https://github.com/
 
 Download `QuestPilot-<version>.exe` from [Releases](../../releases) and run it — per-user install, no admin rights needed. A Start Menu shortcut is created automatically.
 
-### Discord app companion (optional)
-
-`QuestPilot-Companion-Setup.exe` (same release page) hooks the **official Discord desktop app** instead of running standalone: it runs quests on whichever account Discord is currently signed into, follows account switches automatically, and adds a small QuestPilot button inside Discord's header. Run the exe once, fully quit and reopen Discord, and you're done. Run it again with `/uninstall` to remove it. Requires Discord stable, PTB, or Canary — it won't touch other client mods (Vencord, BetterDiscord, etc.).
-
 ## Build from source
 
 ```powershell

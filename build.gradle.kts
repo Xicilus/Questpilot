@@ -5,7 +5,7 @@
 }
 
 group = "com.xicilus.questmate"
-version = "2.1.3"
+version = "3.0.0"
 
 java {
     toolchain {
@@ -28,7 +28,7 @@ compose.desktop {
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi
             )
             packageName = "QuestPilot"
-            packageVersion = "2.1.3"
+            packageVersion = "3.0.0"
             linux {
                 packageName = "questpilot"
                 iconFile.set(project.file("src/main/resources/icon.png"))
@@ -60,7 +60,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
 
     // Embedded Chromium (JCEF) for the Discord sign-in page — real Chrome engine, fast loads.
-    // The natives bundle ships inside the installer (locale packs stripped) so sign-in works offline.
+    // The ~160 MB natives bundle is NOT shipped in the installer: jcefmaven downloads it from
+    // Maven Central on first run instead (keeps the installer small).
     implementation("me.friwi:jcefmaven:152.0.6")
-    implementation(files("libs/jcef-natives-stripped.jar"))
 }

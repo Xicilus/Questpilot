@@ -1,6 +1,5 @@
 ﻿package com.xicilus.questmate.data
 
-import com.xicilus.questmate.core.DiscordConfig
 import com.xicilus.questmate.core.Redactor
 import com.xicilus.questmate.core.RunBus
 import com.xicilus.questmate.core.UpdateInfo
@@ -131,7 +130,15 @@ class Store(dir: File? = null) {
             orbsOnly = bool("orbsOnly", d.orbsOnly),
             notify = bool("notify", d.notify),
             checkUpdates = bool("checkUpdates", d.checkUpdates),
-            verboseLog = bool("verboseLog", d.verboseLog)
+            verboseLog = bool("verboseLog", d.verboseLog),
+            backgroundImage = str("backgroundImage"),
+            gradient = str("gradient"),
+            accent = str("accent"),
+            runInBackground = bool("runInBackground", d.runInBackground),
+            frosted = bool("frosted", d.frosted),
+            liquidGlass = bool("liquidGlass", d.liquidGlass),
+            glassOutline = bool("glassOutline", d.glassOutline),
+            glassBlurOnly = bool("glassBlurOnly", d.glassBlurOnly)
         )
     }
 
@@ -144,6 +151,14 @@ class Store(dir: File? = null) {
         put("notify", s.notify)
         put("checkUpdates", s.checkUpdates)
         put("verboseLog", s.verboseLog)
+        put("backgroundImage", s.backgroundImage)
+        put("gradient", s.gradient)
+        put("accent", s.accent)
+        put("runInBackground", s.runInBackground)
+        put("frosted", s.frosted)
+        put("liquidGlass", s.liquidGlass)
+        put("glassOutline", s.glassOutline)
+        put("glassBlurOnly", s.glassBlurOnly)
         RunBus.verbose = s.verboseLog
     }
 
@@ -199,26 +214,19 @@ class Store(dir: File? = null) {
         _accounts.value = list
     }
 
-    fun saveAccount(token: String, profile: Profile, identity: DiscordConfig.Identity = DiscordConfig.Identity.DESKTOP) {
+    fun saveAccount(token: String, profile: Profile) {
         Redactor.register(token)
         setSecret("token", token)
         setSecret("token_${profile.id}", token)
         setQosToken(profile.id, null)
         put("profile_id", profile.id)
         put("profile_name", profile.username)
-        put("ident_${profile.id}", identity.name)
+        // A fresh sign-in is a new session: lift any gateway pause left by an older, refused token.
+        prefs.remove("gateway_blocked_${profile.id}")
         savePrefs()
         _profile.value = profile
         saveAccountsList(_accounts.value.filter { it.id != profile.id } + profile)
     }
-
-    /** The client identity this account's session was minted with. Legacy accounts default to desktop. */
-    fun identityOf(profileId: String?): DiscordConfig.Identity =
-        if (profileId != null && prefs.optString("ident_$profileId") == DiscordConfig.Identity.WEB.name) {
-            DiscordConfig.Identity.WEB
-        } else {
-            DiscordConfig.Identity.DESKTOP
-        }
 
     /** Switches the active account to a previously signed-in one. False if its token is gone. */
     fun switchAccount(profile: Profile): Boolean {
@@ -237,7 +245,6 @@ class Store(dir: File? = null) {
         secrets.remove("token_${profile.id}")
         secrets.remove("qos_token_${profile.id}")
         saveSecrets()
-        prefs.remove("ident_${profile.id}")
         prefs.remove("last_run_at_${profile.id}")
         savePrefs()
         val wasActive = _profile.value?.id == profile.id
@@ -247,8 +254,8 @@ class Store(dir: File? = null) {
 
     /** The token was refused by Discord (changed password, logged out everywhere...): ask for a new sign-in. */
     fun clearToken() {
-        setSecret("token", null)
         setQosToken(_profile.value?.id, null)
+        setSecret("token", null)
         setSecret("qos_token", null)
         prefs.remove("profile_id")
         prefs.remove("profile_name")

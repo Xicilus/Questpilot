@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -33,6 +34,10 @@ object GatewayPool {
 
     private val connections = LinkedHashMap<String, Conn>()
     private val idle = LinkedHashMap<String, Job>()
+    // Logins happen outside the mutex (they are network round-trips), so concurrent runs for
+    // different accounts don't queue behind each other. This map dedupes simultaneous logins
+    // for the *same* token.
+    private val pending = LinkedHashMap<String, kotlinx.coroutines.Deferred<Pair<Gateway, JSONObject>>>()
 
     private val openState = MutableStateFlow(false)
 
@@ -45,26 +50,41 @@ object GatewayPool {
     }
 
     /** The open connection for [token] (reused if it is still active, otherwise a new one) and its user. */
-    suspend fun acquire(
-        store: Store,
-        token: String,
-        accountId: String? = null,
-        identity: DiscordConfig.Identity? = null
-    ): Pair<Gateway, JSONObject> = mutex.withLock {
+    suspend fun acquire(store: Store, token: String, accountId: String? = null): Pair<Gateway, JSONObject> {
         val pid = accountId ?: store.profile.value?.id
         if (pid != null && store.gatewayBlockedUntil(pid) > System.currentTimeMillis()) {
             throw java.io.IOException("Gateway sign-in is paused for this account — Discord refused it recently")
         }
-        idle.remove(token)?.cancel()
-        connections[token]?.let { conn ->
-            if (conn.gateway.isAlive()) {
-                RunBus.log("Reusing the open Discord connection")
-                return@withLock conn.gateway to conn.user
+        val login = mutex.withLock {
+            idle.remove(token)?.cancel()
+            connections[token]?.let { conn ->
+                if (conn.gateway.isAlive()) {
+                    RunBus.log("Reusing the open Discord connection")
+                    return conn.gateway to conn.user
+                }
+                drop(token)
             }
-            drop(token)
+            pending[token] ?: scope.async {
+                loginFresh(store, token, pid)
+            }.also { pending[token] = it }
         }
-        val ident = identity ?: store.identityOf(pid)
-        var fresh = newGateway(store, token, store.qosToken(pid), pid, ident)
+        val result = try {
+            login.await()
+        } finally {
+            mutex.withLock { if (pending[token] === login) pending.remove(token) }
+        }
+        mutex.withLock {
+            if (connections[token] == null) {
+                connections[token] = Conn(result.first, result.second)
+                openState.value = true
+            }
+        }
+        return result
+    }
+
+    /** Performs the gateway handshake for [token]. Runs outside [mutex] so other accounts aren't blocked. */
+    private suspend fun loginFresh(store: Store, token: String, pid: String?): Pair<Gateway, JSONObject> {
+        var fresh = newGateway(store, token, store.qosToken(pid), pid)
         val me = try {
             fresh.login() // closes itself if it fails
         } catch (e: Exception) {
@@ -74,7 +94,7 @@ object GatewayPool {
             RunBus.log("Discord refused the gateway sign-in — retrying once without the stored session token")
             fresh.close()
             store.setQosToken(pid, null)
-            fresh = newGateway(store, token, null, pid, ident)
+            fresh = newGateway(store, token, null, pid)
             try {
                 fresh.login()
             } catch (e2: Exception) {
@@ -87,9 +107,7 @@ object GatewayPool {
                 throw e2
             }
         }
-        connections[token] = Conn(fresh, me)
-        openState.value = true
-        fresh to me
+        return fresh to me
     }
 
     /** Hands the connection back: quest games are cleared and it stays open for [LINGER_MS]. */
@@ -116,23 +134,16 @@ object GatewayPool {
         scope.launch { mutex.withLock { connections.keys.toList().forEach { drop(it) } } }
     }
 
-    private suspend fun newGateway(
-        store: Store,
-        token: String,
-        qos: String?,
-        accountId: String?,
-        identity: DiscordConfig.Identity
-    ) = Gateway(
+    private suspend fun newGateway(store: Store, token: String, qos: String?, accountId: String?) = Gateway(
         token,
         scope,
-        InstallationId.get(store, token, identity),
+        InstallationId.get(store, token),
         qos,
         onInstallation = {
             store.installationId = it
             RunBus.log("Discord issued a new installation ID in READY")
         },
-        onQos = { store.setQosToken(accountId, it) },
-        identity = identity
+        onQos = { store.setQosToken(accountId, it) }
     )
 
     private fun drop(token: String) {

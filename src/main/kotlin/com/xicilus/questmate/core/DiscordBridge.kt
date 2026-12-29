@@ -23,26 +23,31 @@ object DiscordBridge {
     /** All plausible session tokens found in Discord's leveldb, newest storage files first. */
     fun tokens(onStatus: (String) -> Unit = {}): List<String> {
         val roaming = System.getenv("APPDATA") ?: return emptyList()
-        val discord = File(roaming, "discord")
-        val localState = File(discord, "Local State")
-        val leveldb = File(discord, "Local Storage/leveldb")
-        if (!localState.isFile || !leveldb.isDirectory) {
+        // Stable, PTB and Canary each keep their own storage under %APPDATA%.
+        val dirs = listOf("discord", "discordptb", "discordcanary")
+            .map { File(roaming, it) }
+            .filter { File(it, "Local State").isFile && File(it, "Local Storage/leveldb").isDirectory }
+        if (dirs.isEmpty()) {
             onStatus("Discord desktop storage not found — is Discord installed and signed in?")
             return emptyList()
         }
-        val key = masterKey(localState) ?: run {
+        val keyByDir = dirs.mapNotNull { d -> masterKey(File(d, "Local State"))?.let { d to it } }
+        if (keyByDir.isEmpty()) {
             onStatus("Couldn't unlock Discord's local storage (DPAPI failed)")
             return emptyList()
         }
-        val files = leveldb.listFiles()
-            ?.filter { it.isFile && (it.name.endsWith(".log") || it.name.endsWith(".ldb")) }
-            ?.sortedByDescending { it.lastModified() }
-            .orEmpty()
         val out = LinkedHashSet<String>()
-        for (f in files) {
-            val text = runCatching { f.readBytes().toString(Charsets.ISO_8859_1) }.getOrNull() ?: continue
-            for (m in TOKEN_BLOB.findAll(text)) {
-                decryptToken(m.groupValues[1], key)?.let { out.add(it) }
+        for ((dir, key) in keyByDir) {
+            val leveldb = File(dir, "Local Storage/leveldb")
+            val files = leveldb.listFiles()
+                ?.filter { it.isFile && (it.name.endsWith(".log") || it.name.endsWith(".ldb")) }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            for (f in files) {
+                val text = runCatching { f.readBytes().toString(Charsets.ISO_8859_1) }.getOrNull() ?: continue
+                for (m in TOKEN_BLOB.findAll(text)) {
+                    decryptToken(m.groupValues[1], key)?.let { out.add(it) }
+                }
             }
         }
         if (out.isEmpty()) onStatus("No saved Discord session found — sign in to the Discord app first")

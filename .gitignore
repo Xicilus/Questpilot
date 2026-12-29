@@ -9,11 +9,9 @@ prefs.json
 secrets.bin
 run.log
 webview.log
+debug.log
 local.properties
 *.iml
 .idea/
 .vscode/
 .DS_Store
-
-# Bundled natives jar is a local build artifact (>100MB, too big for git)
-libs/

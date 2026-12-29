@@ -2,9 +2,9 @@
 
 import com.xicilus.questmate.core.ApiException
 import com.xicilus.questmate.core.DiscordApi
-import com.xicilus.questmate.core.DiscordConfig
 import com.xicilus.questmate.core.GatewayPool
 import com.xicilus.questmate.core.InstallationId
+import com.xicilus.questmate.core.QuestProgress
 import com.xicilus.questmate.core.RunBus
 import com.xicilus.questmate.core.UpdateInfo
 import com.xicilus.questmate.core.Updater
@@ -15,6 +15,10 @@ import com.xicilus.questmate.data.Store
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** Plain view model for the desktop window: exposes the store's flows and runs blocking calls off the UI thread. */
@@ -33,6 +37,13 @@ class DesktopViewModel(val store: Store) {
     val runs = RunBus.runs
     val log = RunBus.log
 
+    // The dashboard cards show one run at a time: the active account's, or whichever run is going.
+    private val focusedRun = combine(runs, store.profile) { r, p -> r[p?.id] ?: r.values.firstOrNull() }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+    val status = focusedRun.map { it?.status.orEmpty() }.stateIn(scope, SharingStarted.Eagerly, "")
+    val quests = focusedRun.map { it?.quests ?: emptyList() }.stateIn(scope, SharingStarted.Eagerly, emptyList<QuestProgress>())
+    val runUser = focusedRun.map { it?.user }.stateIn(scope, SharingStarted.Eagerly, null)
+
     init {
         Updater.restore(store)
         if (store.settings.value.checkUpdates) checkUpdates(manual = false)
@@ -43,6 +54,7 @@ class DesktopViewModel(val store: Store) {
         store.saveLog(emptyList())
     }
 
+    /** Starts a quest run for [account]. Accounts run independently — several can go at once. */
     fun runNow(account: Profile) {
         RunBus.log("runNow(${account.username}) — active runs: ${RunBus.runs.value.keys.joinToString()}")
         DesktopScheduler.runNow(store, "manual", account)
@@ -54,12 +66,8 @@ class DesktopViewModel(val store: Store) {
     }
 
     // ── Sign-in ─────────────────────────────────────────────────────────────
-    /**
-     * Checks the token with Discord and keeps it only if it is valid. [identity] is the client type
-     * the session was minted with — it decides which fingerprint all later calls use.
-     * [done] gets null, or what went wrong.
-     */
-    fun signIn(rawToken: String, identity: DiscordConfig.Identity = DiscordConfig.Identity.DESKTOP, done: (String?) -> Unit) {
+    /** Checks the token with Discord and keeps it only if it is valid. [done] gets null, or what went wrong. */
+    fun signIn(rawToken: String, done: (String?) -> Unit) {
         val token = rawToken.trim().trim('"', '\'')
         if (token.length < 20) {
             done("That doesn't look like a Discord token.")
@@ -67,11 +75,11 @@ class DesktopViewModel(val store: Store) {
         }
         scope.launch {
             try {
-                val me = DiscordApi(token, InstallationId.get(store, token, identity), identity).me()
+                val me = DiscordApi(token, InstallationId.get(store, token)).me()
                 if (me == null) {
                     done("Discord didn't answer.")
                 } else {
-                    store.saveAccount(token, me, identity)
+                    store.saveAccount(token, me)
                     done(null)
                 }
             } catch (e: ApiException) {
@@ -84,25 +92,19 @@ class DesktopViewModel(val store: Store) {
 
     fun signOut() {
         store.clearToken()
-        // Don't kill gateways mid-run — each run finishes on its own token and releases it after.
-        if (RunBus.runs.value.isEmpty()) GatewayPool.shutdown()
-    }
-
-    /** How the account signed in — "Discord app" (desktop session) or "Web"/"Token" (web session). */
-    fun signInMethod(account: Profile): String = when (store.identityOf(account.id)) {
-        DiscordConfig.Identity.DESKTOP -> "Discord app"
-        DiscordConfig.Identity.WEB -> "Web"
+        GatewayPool.shutdown()
     }
 
     // ── Multiple accounts ───────────────────────────────────────────────────
-    /** Switching is safe mid-run: the run keeps its own token and finishes; the switch applies to the next run. */
     fun switchAccount(account: Profile) {
-        if (store.switchAccount(account) && RunBus.runs.value.isEmpty()) GatewayPool.shutdown()
+        if (store.switchAccount(account)) GatewayPool.shutdown()
     }
 
     fun removeAccount(account: Profile) {
+        val token = store.tokenFor(account.id)
+        DesktopScheduler.stop(store, account)
         store.removeAccount(account)
-        if (RunBus.runs.value.isEmpty()) GatewayPool.shutdown()
+        token?.let { GatewayPool.shutdown(it) }
     }
 
     fun acceptDisclaimer() = store.acceptDisclaimer()

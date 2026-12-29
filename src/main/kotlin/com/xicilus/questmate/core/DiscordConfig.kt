@@ -31,19 +31,9 @@ object DiscordConfig {
     /** Client heartbeat version sent in the op 40 QoS heartbeat. */
     val qosVersion: Int get() = client.qosVersion
 
-    /** Which Discord client a session was minted with — calls must match it or Discord drops the session. */
-    enum class Identity { DESKTOP, WEB }
-
     val agent: String
         get() = "Mozilla/5.0 (${static.uaPlatform}) AppleWebKit/${static.webkit} (KHTML, like Gecko) " +
             "discord/$clientVersion Chrome/$chromeVersion Electron/$electronVersion Safari/${static.safari}"
-
-    /** Plain Chrome UA — what discord.com's web client sends. */
-    val webAgent: String
-        get() = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/${static.webkit} (KHTML, like Gecko) " +
-            "Chrome/$chromeVersion Safari/${static.safari}"
-
-    fun agent(identity: Identity): String = if (identity == Identity.DESKTOP) agent else webAgent
 
     // One launch per app process, like one Discord window.
     private val launchId = UUID.randomUUID().toString()
@@ -63,54 +53,19 @@ object DiscordConfig {
         .put("browser", "Discord Client")
         .put("release_channel", static.releaseChannel)
         .put("client_version", clientVersion)
+        .put("os_version_is_release", true)
+        .put("os_build_revision", DeviceProfile.current.osBuildRevision)
         .put("system_locale", DiscordLocale.current)
         .put("has_client_mods", false)
         .put("client_launch_id", launchId)
         .put("browser_user_agent", agent)
-        .put("browser_version", chromeVersion)
+        .put("browser_version", electronVersion)
         .put("client_build_number", buildNumber)
         .put("native_build_number", nativeBuild)
         .put("client_event_source", JSONObject.NULL)
         .put("launch_signature", launchSignature)
         .put("client_heartbeat_session_id", heartbeatSessionId)
         .put("client_app_state", "focused")
-
-    /** discord.com's own web-app build number for X-Super-Properties (separate from the desktop client's). */
-    const val WEB_BUILD_NUMBER = 698700
-
-    private val chromeMajor: String get() = chromeVersion.substringBefore('.')
-
-    /** X-Super-Properties for the discord.com web client. */
-    fun webProps(): JSONObject = JSONObject()
-        .put("os", "Windows")
-        .put("browser", "Chrome")
-        .put("device", "")
-        .put("system_locale", DiscordLocale.current)
-        .put("has_client_mods", false)
-        .put("client_launch_id", launchId)
-        .put("browser_user_agent", webAgent)
-        .put("browser_version", "$chromeMajor.0.0.0")
-        .put("os_version", "10")
-        .put("referrer", "")
-        .put("referring_domain", "")
-        .put("referrer_current", "")
-        .put("referring_domain_current", "")
-        .put("release_channel", static.releaseChannel)
-        .put("client_build_number", WEB_BUILD_NUMBER)
-        .put("client_event_source", JSONObject.NULL)
-        .put("launch_signature", launchSignature)
-        .put("client_heartbeat_session_id", heartbeatSessionId)
-        .put("client_app_state", "focused")
-
-    fun props(identity: Identity): JSONObject = if (identity == Identity.DESKTOP) props() else webProps()
-
-    /** Properties for the gateway identify only (the REST headers keep using [props]). */
-    fun gatewayProps(installationId: String?, identity: Identity = Identity.DESKTOP): JSONObject =
-        if (identity == Identity.DESKTOP) {
-            gatewayProps(installationId)
-        } else {
-            webProps().apply { if (installationId != null) put("installation_id", installationId) }
-        }
 
     /** Properties for the gateway identify only (the REST headers keep using [props]). */
     fun gatewayProps(installationId: String?): JSONObject = JSONObject()
@@ -157,16 +112,6 @@ object DiscordConfig {
             return "\"$brand\";v=\"$ver\", \"Chromium\";v=\"$major\""
         }
 
-    /** Chrome's client hints include the "Google Chrome" brand; the Electron client doesn't send it. */
-    val webSecChUa: String
-        get() {
-            val major = chromeVersion.substringBefore('.').toIntOrNull() ?: 0
-            val (brand, ver) = greaseBrand(major)
-            return "\"$brand\";v=\"$ver\", \"Chromium\";v=\"$major\", \"Google Chrome\";v=\"$major\""
-        }
-
-    fun secChUa(identity: Identity): String = if (identity == Identity.DESKTOP) secChUa else webSecChUa
-
     /** Chromium reports the older IANA names for a few zones (Asia/Calcutta, not Asia/Kolkata); Android uses the new ones. */
     private val TZ_ALIASES = mapOf(
         "Asia/Kolkata" to "Asia/Calcutta",
@@ -183,39 +128,29 @@ object DiscordConfig {
      * Headers of a same-origin fetch() from the desktop client. Accept-Encoding is added in [Http.api].
      * Origin is only sent on non-GET requests and Content-Type only with a body, like Chromium does.
      */
-    fun publicHeaders(
-        method: String = "GET",
-        referer: String = REFERER_HOME,
-        identity: Identity = Identity.DESKTOP
-    ): Map<String, String> {
+    fun publicHeaders(method: String = "GET", referer: String = REFERER_HOME): Map<String, String> {
         val m = linkedMapOf(
             "Accept" to "*/*",
             "Accept-Language" to DiscordLocale.acceptLanguage,
             "Priority" to static.priority,
             "Referer" to referer,
-            "sec-ch-ua" to secChUa(identity),
+            "sec-ch-ua" to secChUa,
             "sec-ch-ua-mobile" to "?0",
             "sec-ch-ua-platform" to "\"${DeviceProfile.CH_PLATFORM}\"",
             "Sec-Fetch-Dest" to "empty",
             "Sec-Fetch-Mode" to "cors",
             "Sec-Fetch-Site" to "same-origin",
-            "User-Agent" to agent(identity),
+            "User-Agent" to agent,
             "X-Debug-Options" to static.debugOptions,
             "X-Discord-Locale" to DiscordLocale.current,
             "X-Discord-Timezone" to timezone,
-            "X-Super-Properties" to Base64.getEncoder().encodeToString(props(identity).toString().toByteArray(Charsets.UTF_8))
+            "X-Super-Properties" to Base64.getEncoder().encodeToString(props().toString().toByteArray(Charsets.UTF_8))
         )
         if (!method.equals("GET", ignoreCase = true)) m["Origin"] = ORIGIN
         return m
     }
 
-    fun headers(
-        token: String,
-        method: String,
-        referer: String,
-        installationId: String?,
-        identity: Identity = Identity.DESKTOP
-    ): Map<String, String> =
-        linkedMapOf("Authorization" to token) + publicHeaders(method, referer, identity) +
+    fun headers(token: String, method: String, referer: String, installationId: String?): Map<String, String> =
+        linkedMapOf("Authorization" to token) + publicHeaders(method, referer) +
             (if (installationId != null) mapOf("X-Installation-Id" to installationId) else emptyMap())
 }

@@ -16,15 +16,11 @@ import org.json.JSONObject
  */
 object InstallationId {
     /** The stored ID, or a fresh one from Discord. Null if Discord gave none; requests then go without it. */
-    suspend fun get(
-        store: Store,
-        token: String,
-        identity: DiscordConfig.Identity = DiscordConfig.Identity.DESKTOP
-    ): String? {
+    suspend fun get(store: Store, token: String): String? {
         store.installationId?.let { return it }
         RunBus.debug("No installation ID yet, asking Discord for one")
         val fresh = try {
-            DiscordApi(token, null, identity).fetchInstallation()
+            DiscordApi(token, null).fetchInstallation()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

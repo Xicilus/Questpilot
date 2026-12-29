@@ -4,8 +4,8 @@ import com.xicilus.questmate.core.Connectivity
 import com.xicilus.questmate.core.Notifier
 import com.xicilus.questmate.core.QuestRunner
 import com.xicilus.questmate.core.RunBus
+import com.xicilus.questmate.core.Updater
 import com.xicilus.questmate.data.Profile
-import com.xicilus.questmate.data.Settings
 import com.xicilus.questmate.data.Store
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,8 +16,8 @@ import kotlinx.coroutines.launch
 
 /**
  * In-app scheduler. The desktop app only exists while its window is open, so "automatic" runs happen
- * on each account's own [RunInterval] schedule while the app is running (the timers survive restarts
- * via per-account lastRunAt). Every signed-in account can run at the same time.
+ * on each account's own interval schedule while the app is running (the timers survive restarts via
+ * per-account lastRunAt). Every signed-in account can run at the same time.
  */
 object DesktopScheduler {
     private const val TICK_MS = 60_000L
@@ -32,6 +32,8 @@ object DesktopScheduler {
             while (true) {
                 delay(TICK_MS)
                 val s = store.settings.value
+                // Re-check GitHub for a new release; Updater.check throttles itself to every 6 h.
+                if (s.checkUpdates) Updater.check(store, manual = false)
                 if (!s.autoRun) continue
                 for (account in store.accounts.value) {
                     if (store.tokenFor(account.id) == null || RunBus.isRunning(account.id)) continue
