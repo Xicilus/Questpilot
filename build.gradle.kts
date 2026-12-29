@@ -60,7 +60,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
 
     // Embedded Chromium (JCEF) for the Discord sign-in page — real Chrome engine, fast loads.
-    // The ~160 MB natives bundle is NOT shipped in the installer: jcefmaven downloads it from
-    // Maven Central on first run instead (keeps the installer small).
+    // The natives bundle ships inside the installer (locale packs stripped) so sign-in works offline.
     implementation("me.friwi:jcefmaven:152.0.6")
+    implementation(files("libs/jcef-natives-stripped.jar"))
 }

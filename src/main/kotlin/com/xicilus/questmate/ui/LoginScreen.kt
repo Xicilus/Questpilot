@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,7 +64,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.xicilus.questmate.DesktopViewModel
+import com.xicilus.questmate.core.DiscordBridge
+import com.xicilus.questmate.core.DiscordConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private fun isLoggedInUrl(url: String): Boolean {
     val path = runCatching { java.net.URI(url).path }.getOrNull().orEmpty()
@@ -75,6 +81,7 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val accepted by vm.disclaimerAccepted.collectAsState()
     var paste by remember { mutableStateOf(false) }
+    var app by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var web by remember { mutableStateOf<DiscordWebView?>(null) }
     var checking by remember { mutableStateOf(false) }
@@ -84,8 +91,8 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
 
     // Once the user is past the login page, ask it for the token. The heavy /app boot can keep the
     // load worker busy long after the session (and its token) already exists, so don't wait for 100%.
-    LaunchedEffect(accepted, paste) {
-        if (!accepted || paste) return@LaunchedEffect
+    LaunchedEffect(accepted, paste, app) {
+        if (!accepted || paste || app) return@LaunchedEffect
         var lastTried = ""
         while (true) {
             delay(1000)
@@ -109,7 +116,7 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
                 lastTried = token
                 checking = true
                 // No unload(): the token stays bound to this live Discord session.
-                vm.signIn(token) { problem ->
+                vm.signIn(token, DiscordConfig.Identity.WEB) { problem ->
                     checking = false
                     if (problem == null) {
                         onClose()
@@ -127,17 +134,21 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
                 IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Close") }
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(DiscordGradientMark, contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(18.dp))
+                        Icon(DiscordMark, contentDescription = null, tint = DiscordBlurple, modifier = Modifier.size(18.dp))
                         HSpace(6)
                         Text("Connect Discord", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
                     Text(
-                        if (paste) "Paste a token" else "Sign in on Discord's own page",
+                        when {
+                            paste -> "Paste a token"
+                            app -> "Sign in through the Discord app"
+                            else -> "Sign in on Discord's own page"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
                 }
-                if (!paste) {
+                if (!paste && !app) {
                     Box {
                         IconButton(onClick = { menuOpen = true }, enabled = accepted) {
                             Icon(Icons.Default.MoreVert, contentDescription = "More options")
@@ -163,12 +174,33 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
                 }
             }
             Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !paste, onClick = { paste = false }, label = { Text("Sign in") })
-                FilterChip(selected = paste, onClick = { paste = true }, label = { Text("Paste token") })
+                FilterChip(selected = app, onClick = { app = true; paste = false }, label = { Text("Discord app") })
+                FilterChip(selected = !paste && !app, onClick = { paste = false; app = false }, label = { Text("Web") })
+                FilterChip(selected = paste, onClick = { paste = true; app = false }, label = { Text("Paste token") })
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = cs.error,
+                    modifier = Modifier.size(14.dp)
+                )
+                HSpace(6)
+                Text(
+                    "Unofficial tool — quest automation may violate Discord's Terms of Service and " +
+                        "could lead to account suspension or ban. Use at your own risk.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.error
+                )
             }
 
             if (paste) {
                 PasteToken(vm, enabled = accepted, onDone = onClose)
+            } else if (app) {
+                DiscordAppSignIn(vm, enabled = accepted, onDone = onClose)
             } else {
                 val w = remember { DiscordWebView.obtain().also { web = it } }
                 UrlBar(w.url)
@@ -187,6 +219,24 @@ fun LoginScreen(vm: DesktopViewModel, onClose: () -> Unit) {
                         "Discord's official page — your password goes only to Discord, never to QuestPilot",
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = Color(0xFFFFC107),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    HSpace(6)
+                    Text(
+                        "Play-a-game quests need a Discord desktop session — they're skipped on web " +
+                            "sign-in unless the Discord app on this PC is logged into the same account.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFFFC107)
                     )
                 }
                 Box(Modifier.fillMaxWidth().height(3.dp).padding(horizontal = 16.dp)) {
@@ -367,7 +417,7 @@ private fun PasteToken(vm: DesktopViewModel, enabled: Boolean, onDone: () -> Uni
         Button(
             onClick = {
                 busy = true
-                vm.signIn(token) { problem ->
+                vm.signIn(token, DiscordConfig.Identity.WEB) { problem ->
                     busy = false
                     if (problem == null) onDone() else error = problem
                 }
@@ -379,6 +429,72 @@ private fun PasteToken(vm: DesktopViewModel, enabled: Boolean, onDone: () -> Uni
     }
 }
 
+/**
+ * Sign-in via the real Discord desktop app: reads the session token straight out of the Discord
+ * app's own local storage on this PC — a genuine desktop session, so every quest type works.
+ */
+@Composable
+private fun DiscordAppSignIn(vm: DesktopViewModel, enabled: Boolean, onDone: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(
+            "Recommended — the most reliable, hassle-free sign-in. Reads the session token from the " +
+                "Discord desktop app already installed on this PC — the real desktop client's own " +
+                "sign-in, so every quest type works. Sign in to Discord first if you haven't.\n\n" +
+                "Your account is safe: QuestPilot only reads the token locally on this device — it is " +
+                "never sent anywhere except Discord's own servers, and QuestPilot cannot see your " +
+                "password or take any action in your account.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant
+        )
+        VSpace(12)
+        Button(
+            onClick = {
+                busy = true
+                error = null
+                status = "Reading Discord's saved session…"
+                scope.launch {
+                    val candidates = withContext(Dispatchers.IO) { DiscordBridge.tokens { status = it } }
+                    if (candidates.isEmpty()) {
+                        busy = false
+                        error = status ?: "No Discord session found"
+                        return@launch
+                    }
+                    status = "Found ${candidates.size} session(s) — checking with Discord…"
+                    // Try each saved token newest-first until Discord accepts one.
+                    fun tryNext(i: Int) {
+                        if (i >= candidates.size) {
+                            busy = false
+                            error = "Discord rejected every saved session — sign in to the Discord app again"
+                            return
+                        }
+                        vm.signIn(candidates[i], DiscordConfig.Identity.DESKTOP) { problem ->
+                            if (problem == null) onDone() else tryNext(i + 1)
+                        }
+                    }
+                    tryNext(0)
+                }
+            },
+            enabled = enabled && !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            shape = RoundedCornerShape(14.dp)
+        ) { Text(if (busy) "Checking…" else "Use my Discord app sign-in") }
+        status?.let {
+            VSpace(10)
+            Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        error?.let {
+            VSpace(10)
+            Text(it, style = MaterialTheme.typography.bodySmall, color = cs.error)
+        }
+    }
+}
+
 @Composable
 private fun DisclaimerDialog(onProceed: () -> Unit, onExit: () -> Unit) {
     val cs = MaterialTheme.colorScheme
@@ -387,8 +503,10 @@ private fun DisclaimerDialog(onProceed: () -> Unit, onExit: () -> Unit) {
             "endorsed by or sponsored by Discord Inc.",
         "Use at your own risk" to "Automating quests may go against Discord's Terms of Service. Discord can " +
             "restrict or ban accounts at its discretion, and you are solely responsible for what happens to yours.",
-        "Your sign-in" to "You sign in on Discord's own page, or paste a token. The session token is kept " +
-            "encrypted on this device and sent only to Discord's servers. Never share it with anyone.",
+        "Your sign-in" to "You sign in on Discord's own page, paste a token, or let QuestPilot read the " +
+            "session already saved by the Discord desktop app on this PC. The token is kept encrypted " +
+            "on this device and sent only to Discord's servers. It is never sent anywhere else, and " +
+            "QuestPilot cannot see your password. Never share your token with anyone.",
         "No warranty" to "Provided “as is” under the GNU GPL v3, without any warranty. It can stop working at " +
             "any time if Discord changes."
     )

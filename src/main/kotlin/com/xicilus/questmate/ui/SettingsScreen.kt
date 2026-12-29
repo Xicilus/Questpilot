@@ -241,26 +241,20 @@ fun SettingsScreen(
                                     maxLines = 1
                                 )
                                 Text(
-                                    if (active) "Active" else "Saved",
+                                    (if (active) "Active" else "Saved") + " · via " + vm.signInMethod(a),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (active) cs.primary else cs.onSurfaceVariant
                                 )
                             }
                             if (!active) {
-                                TextButton(
-                                    onClick = { vm.switchAccount(a) },
-                                    enabled = !running
-                                ) { Text("Switch") }
-                                TextButton(
-                                    onClick = { vm.removeAccount(a) },
-                                    enabled = !running
-                                ) { Text("Remove", color = cs.error) }
+                                TextButton(onClick = { vm.switchAccount(a) }) { Text("Switch") }
+                                TextButton(onClick = { vm.removeAccount(a) }) { Text("Remove", color = cs.error) }
                             }
                         }
                     }
                     if (running) {
                         Text(
-                            "Stop the run before switching accounts.",
+                            "A run in progress keeps going on its own account — switches apply to the next run.",
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurfaceVariant
                         )

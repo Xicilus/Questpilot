@@ -18,8 +18,12 @@ class ApiException(val code: Int, val body: String, val retryAfter: Double? = nu
     val isAuth: Boolean get() = code == 401
 }
 
-/** REST calls for one account. */
-class DiscordApi(private val token: String, private val installationId: String?) {
+/** REST calls for one account. [identity] is the client type the session was minted with. */
+class DiscordApi(
+    private val token: String,
+    private val installationId: String?,
+    private val identity: DiscordConfig.Identity = DiscordConfig.Identity.DESKTOP
+) {
     init {
         Redactor.register(token)
     }
@@ -46,7 +50,7 @@ class DiscordApi(private val token: String, private val installationId: String?)
         // The quest pages are what the client has open when it calls /quests/...
         val referer = if (path.startsWith("/quests")) DiscordConfig.REFERER_QUESTS else DiscordConfig.REFERER_HOME
         val req = Request.Builder().url(DiscordConfig.API_BASE + path).method(method, rb).apply {
-            DiscordConfig.headers(token, method, referer, installationId).forEach { (k, v) -> header(k, v) }
+            DiscordConfig.headers(token, method, referer, installationId, identity).forEach { (k, v) -> header(k, v) }
         }.build()
         Http.api.newCall(req).execute().use { res ->
             val text = res.body?.string().orEmpty()

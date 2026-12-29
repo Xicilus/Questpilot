@@ -38,6 +38,8 @@ fun main() {
     RunBus.restore(store.savedLog)
     DesktopScheduler.start(store)
     Notifier.init()
+    // Start the Chromium download in the background now, so the first sign-in doesn't stall on it.
+    com.xicilus.questmate.ui.DiscordWebView.warmup()
 
     application {
         val vm = remember { DesktopViewModel(store) }

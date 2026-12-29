@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xicilus.questmate.DesktopViewModel
 import com.xicilus.questmate.core.QuestProgress
+import com.xicilus.questmate.core.RunState
+import com.xicilus.questmate.data.Profile
 import com.xicilus.questmate.data.ThemeMode
 
 @Composable
@@ -43,8 +45,7 @@ fun HomeScreen(vm: DesktopViewModel, onLogin: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val profile by vm.profile.collectAsState()
     val running by vm.running.collectAsState()
-    val status by vm.status.collectAsState()
-    val quests by vm.quests.collectAsState()
+    val runs by vm.runs.collectAsState()
     val update by vm.updateState.collectAsState()
     val history by vm.history.collectAsState()
     val s by vm.settings.collectAsState()
@@ -83,18 +84,18 @@ fun HomeScreen(vm: DesktopViewModel, onLogin: () -> Unit) {
 
         item { UpdateBanner(update, onUpdate = vm::startUpdate) }
 
-        // ── Account / run ──
+        // ── Accounts: each can run its own quests at the same time ──
         item {
             AppCard {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Discord account",
+                        "Discord accounts",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    if (profile != null && accounts.size > 1) {
-                        TextButton(onClick = { showSwitch = true }, enabled = !running) { Text("Switch") }
+                    if (accounts.size > 1) {
+                        TextButton(onClick = { showSwitch = true }) { Text("Switch") }
                     }
                 }
                 VSpace(10)
@@ -111,48 +112,30 @@ fun HomeScreen(vm: DesktopViewModel, onLogin: () -> Unit) {
                         shape = RoundedCornerShape(14.dp)
                     ) { Text("Connect Discord") }
                 } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(profile?.username.orEmpty(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (running) status.ifBlank { "Working…" } else "Ready",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant
-                            )
-                        }
-                        Pill(if (running) "RUNNING" else "IDLE", if (running) LocalExtra.current.success else cs.onSurfaceVariant)
-                    }
-                    VSpace(14)
-                    if (running) {
-                        OutlinedButton(
-                            onClick = vm::stop,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error)
-                        ) { Text("Stop") }
-                    } else {
-                        Button(
-                            onClick = vm::runNow,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(14.dp)
-                        ) { Text("Run quests now", fontWeight = FontWeight.SemiBold) }
+                    val list = accounts.ifEmpty { listOfNotNull(profile) }
+                    list.forEachIndexed { i, a ->
+                        if (i > 0) VSpace(14)
+                        AccountRunRow(a, runs[a.id], a.id == profile?.id, vm)
                     }
                 }
             }
         }
 
-        // ── Live quests ──
-        if (quests.isNotEmpty()) {
-            item { SectionTitle("This run") }
-            items(quests, key = { it.id }) { QuestCard(it) }
-        } else if (profile != null && !running) {
+        // ── Live quests, grouped by account ──
+        runs.values.filter { it.quests.isNotEmpty() }.forEach { run ->
+            item(key = "hdr-${run.accountId}") { SectionTitle(run.label) }
+            items(run.quests, key = { "${run.accountId}-${it.id}" }) { QuestCard(it) }
+        }
+
+        if (runs.isEmpty() && profile != null) {
             item {
                 AppCard {
                     SectionTitle("Last completed")
-                    if (history.isEmpty()) {
+                    if (history.none { it.accountId == null || it.accountId == profile?.id }) {
                         Text("Nothing yet.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                     } else {
-                        history.take(3).forEach { r ->
+                        history.filter { it.accountId == null || it.accountId == profile?.id }
+                            .take(3).forEach { r ->
                             Text(r.name, style = MaterialTheme.typography.bodyLarge)
                             Text(
                                 listOfNotNull(r.reward, r.user).joinToString(" · "),
@@ -182,7 +165,7 @@ fun HomeScreen(vm: DesktopViewModel, onLogin: () -> Unit) {
                             Column(Modifier.weight(1f)) {
                                 Text(a.username, style = MaterialTheme.typography.bodyLarge)
                                 Text(
-                                    if (active) "Active" else "Saved",
+                                    (if (active) "Active" else "Saved") + " · via " + vm.signInMethod(a),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (active) cs.primary else cs.onSurfaceVariant
                                 )
@@ -198,15 +181,67 @@ fun HomeScreen(vm: DesktopViewModel, onLogin: () -> Unit) {
                     if (running) {
                         VSpace(6)
                         Text(
-                            "Stop the run before switching accounts.",
+                            "The current run keeps going on its own account — the switch applies to the next run.",
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurfaceVariant
                         )
                     }
+                    VSpace(10)
+                    OutlinedButton(
+                        onClick = {
+                            showSwitch = false
+                            onLogin()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("Add account") }
                 }
             },
             confirmButton = { TextButton(onClick = { showSwitch = false }) { Text("Close") } }
         )
+    }
+}
+
+@Composable
+private fun AccountRunRow(a: Profile, run: RunState?, active: Boolean, vm: DesktopViewModel) {
+    val cs = MaterialTheme.colorScheme
+    val running = run != null
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    a.username + if (active) "  · active" else "",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "via ${vm.signInMethod(a)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant
+                )
+                Text(
+                    run?.status?.ifBlank { "Working…" } ?: "Ready",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+            }
+            Pill(if (running) "RUNNING" else "IDLE", if (running) LocalExtra.current.success else cs.onSurfaceVariant)
+        }
+        VSpace(10)
+        if (running) {
+            OutlinedButton(
+                onClick = { vm.stop(a) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error)
+            ) { Text("Stop") }
+        } else {
+            Button(
+                onClick = { vm.runNow(a) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) { Text("Run quests now", fontWeight = FontWeight.SemiBold) }
+        }
     }
 }
 

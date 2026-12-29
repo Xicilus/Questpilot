@@ -30,20 +30,22 @@ fun JSONObject.userDisplayName(): String =
         .firstNotNullOfOrNull { key -> if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() } }
         .orEmpty()
 
-/** One finished quest, for the Activity tab. */
-data class QuestRecord(val at: Long, val user: String, val name: String, val reward: String?) {
+/** One finished quest, for the Activity tab. [accountId] is the Discord account it ran for (null on old records). */
+data class QuestRecord(val at: Long, val user: String, val name: String, val reward: String?, val accountId: String? = null) {
     fun toJson(): JSONObject = JSONObject()
         .put("at", at)
         .put("user", user)
         .put("name", name)
         .put("reward", reward ?: JSONObject.NULL)
+        .apply { if (accountId != null) put("account", accountId) }
 
     companion object {
         fun fromJson(o: JSONObject) = QuestRecord(
             at = o.optLong("at"),
             user = o.optString("user"),
             name = o.optString("name"),
-            reward = o.optString("reward").takeIf { it.isNotEmpty() && it != "null" }
+            reward = o.optString("reward").takeIf { it.isNotEmpty() && it != "null" },
+            accountId = o.optString("account").takeIf { it.isNotEmpty() }
         )
 
         fun listToJson(list: List<QuestRecord>): String = JSONArray().also { a -> list.forEach { a.put(it.toJson()) } }.toString()

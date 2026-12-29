@@ -21,7 +21,16 @@ data class QuestProgress(
     val fraction: Float get() = if (target <= 0.0) 0f else (current / target).coerceIn(0.0, 1.0).toFloat()
 }
 
-/** Live state of the current run, shared between the worker and the UI. */
+/** Live state of one account's run. */
+data class RunState(
+    val accountId: String,
+    val label: String,
+    val status: String = "",
+    val user: String? = null,
+    val quests: List<QuestProgress> = emptyList()
+)
+
+/** Live state of all current runs, shared between the workers and the UI. */
 object RunBus {
     /** Lines kept in memory and on disk. */
     const val MAX_LINES = 3000
@@ -31,29 +40,28 @@ object RunBus {
     @Volatile var verbose = true
 
     private val _running = MutableStateFlow(false)
-    private val _status = MutableStateFlow("")
-    private val _user = MutableStateFlow<String?>(null)
+    private val _runs = MutableStateFlow<Map<String, RunState>>(emptyMap())
     private val _log = MutableStateFlow<List<String>>(emptyList())
-    private val _quests = MutableStateFlow<List<QuestProgress>>(emptyList())
     private val fmt = DateTimeFormatter.ofPattern("HH:mm:ss")
 
+    /** True while at least one account has a run going. */
     val running: StateFlow<Boolean> = _running.asStateFlow()
-    val status: StateFlow<String> = _status.asStateFlow()
-    val user: StateFlow<String?> = _user.asStateFlow()
-    val log: StateFlow<List<String>> = _log.asStateFlow()
-    val quests: StateFlow<List<QuestProgress>> = _quests.asStateFlow()
 
-    fun begin(trigger: String) {
+    /** Every account's live run, keyed by account id. */
+    val runs: StateFlow<Map<String, RunState>> = _runs.asStateFlow()
+    val log: StateFlow<List<String>> = _log.asStateFlow()
+
+    fun isRunning(accountId: String): Boolean = _runs.value.containsKey(accountId)
+
+    fun begin(trigger: String, accountId: String, label: String) {
+        _runs.update { it + (accountId to RunState(accountId, label, "Starting…")) }
         _running.value = true
-        _status.value = "Starting…"
-        _user.value = null
-        _quests.value = emptyList()
-        _log.update { (it + "──── Quest run · $trigger · ${LocalTime.now().format(fmt)} ────").takeLast(MAX_LINES) }
+        _log.update { (it + "──── Quest run · $label · $trigger · ${LocalTime.now().format(fmt)} ────").takeLast(MAX_LINES) }
     }
 
-    fun end() {
-        _running.value = false
-        _status.value = ""
+    fun end(accountId: String) {
+        _runs.update { it - accountId }
+        _running.value = _runs.value.isNotEmpty()
     }
 
     fun restore(lines: List<String>) {
@@ -76,28 +84,32 @@ object RunBus {
     }
 
     /** Sets the one-line status shown on the Home screen and logs it. */
-    fun step(msg: String) {
-        _status.value = msg
+    fun step(accountId: String, msg: String) {
+        _runs.update { it[accountId]?.let { r -> it + (accountId to r.copy(status = msg)) } ?: it }
         log(msg)
     }
 
-    fun setUser(name: String?) {
-        _user.value = name
+    fun setUser(accountId: String, name: String?) {
+        _runs.update { it[accountId]?.let { r -> it + (accountId to r.copy(user = name)) } ?: it }
     }
 
-    fun setQuests(list: List<QuestProgress>) {
-        _quests.value = list
+    fun setQuests(accountId: String, list: List<QuestProgress>) {
+        _runs.update { it[accountId]?.let { r -> it + (accountId to r.copy(quests = list)) } ?: it }
     }
 
-    fun update(id: String, change: (QuestProgress) -> QuestProgress) =
-        _quests.update { list ->
-            list.map {
-                if (it.id != id) {
-                    it
-                } else {
-                    val n = change(it)
-                    if (n.current != it.current) n.copy(at = System.currentTimeMillis()) else n
-                }
-            }
+    fun update(accountId: String, id: String, change: (QuestProgress) -> QuestProgress) =
+        _runs.update { runs ->
+            runs[accountId]?.let { r ->
+                runs + (accountId to r.copy(
+                    quests = r.quests.map {
+                        if (it.id != id) {
+                            it
+                        } else {
+                            val n = change(it)
+                            if (n.current != it.current) n.copy(at = System.currentTimeMillis()) else n
+                        }
+                    }
+                ))
+            } ?: runs
         }
 }

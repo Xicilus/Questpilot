@@ -14,9 +14,9 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 /**
- * Keeps the Discord gateway connection open between runs. A run borrows it with [acquire] and hands it back
- * with [release]; it is only closed after [LINGER_MS] without being used again, so starting runs back to
- * back reuses one connection instead of connecting and disconnecting each time.
+ * Keeps Discord gateway connections open between runs — one per account token, so several accounts
+ * can run quests at the same time. A run borrows its account's connection with [acquire] and hands it
+ * back with [release]; each is only closed after [LINGER_MS] without being used again.
  */
 object GatewayPool {
     /** How long an unused connection is kept open. */
@@ -25,44 +25,46 @@ object GatewayPool {
     /** How long to stop trying gateway sign-in for an account after Discord refuses it twice in a row. */
     const val GATEWAY_BLOCK_MS = 7L * 24 * 60 * 60 * 1000
 
-    // The connection outlives any single run, so it gets a scope of its own.
+    // The connections outlive any single run, so they get a scope of their own.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mutex = Mutex()
 
-    @Volatile private var current: Gateway? = null
+    private class Conn(val gateway: Gateway, val user: JSONObject)
 
-    @Volatile private var currentToken: String? = null
-
-    @Volatile private var currentUser: JSONObject? = null
-
-    @Volatile private var idle: Job? = null
+    private val connections = LinkedHashMap<String, Conn>()
+    private val idle = LinkedHashMap<String, Job>()
 
     private val openState = MutableStateFlow(false)
 
-    /** True while a connection is open (in use, or waiting for the next run). */
+    /** True while at least one connection is open (in use, or waiting for the next run). */
     val isOpen: Boolean get() = openState.value
 
-    /** Suspends until the connection has been closed. */
+    /** Suspends until every connection has been closed. */
     suspend fun awaitClosed() {
         openState.first { !it }
     }
 
     /** The open connection for [token] (reused if it is still active, otherwise a new one) and its user. */
-    suspend fun acquire(store: Store, token: String): Pair<Gateway, JSONObject> = mutex.withLock {
-        val pid = store.profile.value?.id
+    suspend fun acquire(
+        store: Store,
+        token: String,
+        accountId: String? = null,
+        identity: DiscordConfig.Identity? = null
+    ): Pair<Gateway, JSONObject> = mutex.withLock {
+        val pid = accountId ?: store.profile.value?.id
         if (pid != null && store.gatewayBlockedUntil(pid) > System.currentTimeMillis()) {
             throw java.io.IOException("Gateway sign-in is paused for this account — Discord refused it recently")
         }
-        idle?.cancel()
-        idle = null
-        val gateway = current
-        val user = currentUser
-        if (gateway != null && user != null && currentToken == token && gateway.isAlive()) {
-            RunBus.log("Reusing the open Discord connection")
-            return@withLock gateway to user
+        idle.remove(token)?.cancel()
+        connections[token]?.let { conn ->
+            if (conn.gateway.isAlive()) {
+                RunBus.log("Reusing the open Discord connection")
+                return@withLock conn.gateway to conn.user
+            }
+            drop(token)
         }
-        drop()
-        var fresh = newGateway(store, token, store.qosToken)
+        val ident = identity ?: store.identityOf(pid)
+        var fresh = newGateway(store, token, store.qosToken(pid), pid, ident)
         val me = try {
             fresh.login() // closes itself if it fails
         } catch (e: Exception) {
@@ -71,61 +73,70 @@ object GatewayPool {
             if (e !is java.io.IOException || e.message?.contains("4004") != true) throw e
             RunBus.log("Discord refused the gateway sign-in — retrying once without the stored session token")
             fresh.close()
-            store.qosToken = null
-            fresh = newGateway(store, token, null)
+            store.setQosToken(pid, null)
+            fresh = newGateway(store, token, null, pid, ident)
             try {
                 fresh.login()
             } catch (e2: Exception) {
                 if (e2 is java.io.IOException && e2.message?.contains("4004") == true) {
                     // Discord is refusing this account's identify — each attempt can get the token
                     // killed, so stop touching the gateway for it. Quests still run over REST.
-                    store.setGatewayBlockedUntil(store.profile.value?.id, System.currentTimeMillis() + GATEWAY_BLOCK_MS)
+                    store.setGatewayBlockedUntil(pid, System.currentTimeMillis() + GATEWAY_BLOCK_MS)
                     RunBus.log("Gateway auth refused twice — pausing gateway sign-in for 24h")
                 }
                 throw e2
             }
         }
-        current = fresh
-        currentToken = token
-        currentUser = me
+        connections[token] = Conn(fresh, me)
         openState.value = true
         fresh to me
     }
 
     /** Hands the connection back: quest games are cleared and it stays open for [LINGER_MS]. */
-    fun release() {
-        val gateway = current ?: return
-        gateway.clearActivities()
-        idle?.cancel()
-        idle = scope.launch {
+    fun release(token: String) {
+        val conn = connections[token] ?: return
+        conn.gateway.clearActivities()
+        idle.remove(token)?.cancel()
+        idle[token] = scope.launch {
             delay(LINGER_MS)
-            mutex.withLock { if (current === gateway) drop() }
+            mutex.withLock { if (connections[token] === conn) drop(token) }
         }
     }
 
-    /** Closes the connection now (signed out, or the token was rejected). */
-    fun shutdown() {
-        idle?.cancel()
-        idle = null
-        scope.launch { mutex.withLock { drop() } }
+    /** Closes one account's connection now. */
+    fun shutdown(token: String) {
+        idle.remove(token)?.cancel()
+        scope.launch { mutex.withLock { drop(token) } }
     }
 
-    private suspend fun newGateway(store: Store, token: String, qos: String?) = Gateway(
+    /** Closes every connection now (signed out, or tokens were rejected). */
+    fun shutdown() {
+        idle.values.forEach { it.cancel() }
+        idle.clear()
+        scope.launch { mutex.withLock { connections.keys.toList().forEach { drop(it) } } }
+    }
+
+    private suspend fun newGateway(
+        store: Store,
+        token: String,
+        qos: String?,
+        accountId: String?,
+        identity: DiscordConfig.Identity
+    ) = Gateway(
         token,
         scope,
-        InstallationId.get(store, token),
+        InstallationId.get(store, token, identity),
         qos,
         onInstallation = {
             store.installationId = it
             RunBus.log("Discord issued a new installation ID in READY")
-        }
-    ) { store.qosToken = it }
+        },
+        onQos = { store.setQosToken(accountId, it) },
+        identity = identity
+    )
 
-    private fun drop() {
-        current?.close()
-        current = null
-        currentToken = null
-        currentUser = null
-        openState.value = false
+    private fun drop(token: String) {
+        connections.remove(token)?.gateway?.close()
+        openState.value = connections.isNotEmpty()
     }
 }

@@ -57,10 +57,13 @@ private fun relativeTime(at: Long): String {
 @Composable
 fun ActivityScreen(vm: DesktopViewModel) {
     val history by vm.history.collectAsState()
+    val profile by vm.profile.collectAsState()
     val running by vm.running.collectAsState()
-    val status by vm.status.collectAsState()
+    val runs by vm.runs.collectAsState()
     val log by vm.log.collectAsState()
     var showTech by rememberSaveable { mutableStateOf(false) }
+    // Records carry the account they ran for; legacy records without one show for every account.
+    val visibleHistory = history.filter { it.accountId == null || it.accountId == profile?.id }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -78,13 +81,13 @@ fun ActivityScreen(vm: DesktopViewModel) {
             }
         }
 
-        if (running) item { LiveCard(status) }
+        runs.values.forEach { run -> item(key = "live-${run.accountId}") { LiveCard(run) } }
 
-        if (history.isEmpty() && !running) item { EmptyState() }
+        if (visibleHistory.isEmpty() && !running) item { EmptyState() }
 
-        items(history) { record -> RecordCard(record) }
+        items(visibleHistory) { record -> RecordCard(record) }
 
-        if (history.isNotEmpty()) {
+        if (visibleHistory.isNotEmpty()) {
             item { TextButton(onClick = vm::clearHistory, modifier = Modifier.fillMaxWidth()) { Text("Clear history") } }
         }
 
@@ -93,15 +96,15 @@ fun ActivityScreen(vm: DesktopViewModel) {
 }
 
 @Composable
-private fun LiveCard(status: String) {
+private fun LiveCard(run: com.xicilus.questmate.core.RunState) {
     AppCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
             HSpace(14)
             Column(Modifier.weight(1f)) {
-                Text("Quests are running", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("${run.label} — quests are running", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    status.ifEmpty { "Working…" },
+                    run.status.ifEmpty { "Working…" },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2

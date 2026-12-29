@@ -1,5 +1,6 @@
 ﻿package com.xicilus.questmate.core
 
+import com.xicilus.questmate.data.Profile
 import com.xicilus.questmate.data.QuestRecord
 import com.xicilus.questmate.data.Store
 import com.xicilus.questmate.data.userDisplayName
@@ -16,37 +17,49 @@ import kotlinx.coroutines.delay
 class QuestRunner(private val store: Store) {
     private var completed = 0
     private var runToken: String? = null
+    private var runIdentity = DiscordConfig.Identity.DESKTOP
+    private var runAccountId = ""
+    private var runProfile: Profile? = null
 
-    /** Returns how many quests were completed. */
-    suspend fun run(trigger: String): Int {
-        val token = store.token
+    /** Returns how many quests were completed. Runs entirely on [account]'s own saved token. */
+    suspend fun run(trigger: String, account: Profile): Int {
+        var token = store.tokenFor(account.id)
         if (token == null) {
-            RunBus.log("Not signed in")
+            RunBus.log("[${account.username}] Not signed in")
             return 0
         }
         runToken = token
-        RunBus.begin(trigger)
+        runAccountId = account.id
+        runProfile = account
+        runIdentity = store.identityOf(account.id)
+        RunBus.begin(trigger, account.id, account.username)
         try {
-            RunBus.step("Connecting to Discord…")
+            RunBus.step(runAccountId, "Connecting to Discord…")
             ClientConfig.refresh(store) // newer client values, if the repo has any
             DiscordLocale.refreshCountry(store) // cached for a week; fills in a missing region of the phone's locale
-            val api = DiscordApi(token, InstallationId.get(store, token))
+            var api = DiscordApi(token, InstallationId.get(store, token, runIdentity), runIdentity)
             // The gateway is only needed for live "now playing" presence — every quest call is REST.
             // If Discord refuses the identify (4004), run without it instead of dying.
             var gateway: Gateway? = null
             var username = "account"
-            try {
-                // Reuses the connection from a recent run if it is still open.
-                val (g, user) = GatewayPool.acquire(store, token)
-                gateway = g
-                username = user.userDisplayName()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                RunBus.log("Gateway unavailable (${e.message?.take(100)}), running quests without live presence")
+            if (runIdentity == DiscordConfig.Identity.DESKTOP) {
+                try {
+                    // Reuses the connection from a recent run if it is still open.
+                    val (g, user) = GatewayPool.acquire(store, token, runAccountId, runIdentity)
+                    gateway = g
+                    username = user.userDisplayName()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    RunBus.log("Gateway unavailable (${e.message?.take(100)}), running quests without live presence")
+                    username = runCatching { api.me()?.username }.getOrNull() ?: username
+                }
+            } else {
+                // Web sessions stay off the gateway: a mismatched identify gets the token killed,
+                // and presence is cosmetic — every quest call is REST anyway.
                 username = runCatching { api.me()?.username }.getOrNull() ?: username
             }
-            RunBus.setUser(username)
+            RunBus.setUser(runAccountId, username)
             val settings = store.settings.value
             val feed = api.fetchQuests()
             val now = System.currentTimeMillis()
@@ -61,7 +74,7 @@ class QuestRunner(private val store: Store) {
                 )
             }
             feed.accessSuspendedUntilMs?.takeIf { it > now }?.let {
-                RunBus.step("Quests are suspended for this account until ${formatTime(it)}")
+                RunBus.step(runAccountId, "Quests are suspended for this account until ${formatTime(it)}")
                 return 0
             }
             // Quests this app can't do (activity achievements, console only) are set aside up front in one line,
@@ -77,32 +90,63 @@ class QuestRunner(private val store: Store) {
                 RunBus.log("Enrolling is blocked until ${formatTime(enrollBlockedUntil)}, skipping ${doable.size - active.size} new quest(s)")
             }
             if (active.isEmpty()) {
-                RunBus.step("No active quests")
+                RunBus.step(runAccountId, "No active quests")
                 return 0
             }
-            RunBus.step("${active.size} quest${if (active.size == 1) "" else "s"} to do")
-            RunBus.setQuests(
-                active.map {
+            // Play-a-game quests reject web-minted sessions outright. If this account also has a
+            // session in the installed Discord desktop app, borrow that token for the whole run —
+            // no second sign-in, the desktop app is usually already logged in anyway. With no
+            // desktop session the game quests are skipped instead of failing every run.
+            var questsToRun = active
+            if (runIdentity == DiscordConfig.Identity.WEB && active.any { it.task?.kind == TaskKind.GAME }) {
+                val borrowed = borrowDesktopSession(runAccountId)
+                if (borrowed != null) {
+                    RunBus.log("Play-a-game quest found — using this account's Discord desktop session")
+                    token = borrowed
+                    runToken = borrowed
+                    runIdentity = DiscordConfig.Identity.DESKTOP
+                    api = DiscordApi(token, InstallationId.get(store, token, runIdentity), runIdentity)
+                    gateway?.close()
+                    gateway = try {
+                        GatewayPool.acquire(store, token, runAccountId, runIdentity).first
+                    } catch (e: Exception) {
+                        RunBus.log("Desktop gateway unavailable (${e.message?.take(80)}), running without live presence")
+                        null
+                    }
+                } else {
+                    val skipped = questsToRun.count { it.task?.kind == TaskKind.GAME }
+                    questsToRun = questsToRun.filter { it.task?.kind != TaskKind.GAME }
+                    RunBus.log("Skipped $skipped play-a-game quest(s) — web sign-in can't run them (use “Discord app” sign-in)")
+                }
+            }
+            if (questsToRun.isEmpty()) {
+                RunBus.step(runAccountId, "No quests this sign-in can do")
+                return 0
+            }
+
+            RunBus.step(runAccountId, "${questsToRun.size} quest${if (questsToRun.size == 1) "" else "s"} to do")
+            RunBus.setQuests(runAccountId,
+                questsToRun.map {
                     QuestProgress(it.id, it.name, it.rewardText, "WAITING", it.task?.current ?: 0.0, it.task?.target ?: 0.0)
                 }
             )
 
             gateway?.keepAlive(true)
-            for ((i, quest) in active.withIndex()) {
+            for ((i, quest) in questsToRun.withIndex()) {
                 try {
                     processQuest(quest, api, gateway, username)
                 } catch (e: ApiException) {
                     if (e.isAuth) throw e
                     RunBus.log("[${quest.name}] ${e.message?.take(160)}")
-                    RunBus.update(quest.id) { it.copy(status = "FAILED") }
+                    RunBus.update(runAccountId, quest.id) { it.copy(status = "FAILED") }
                 }
-                if (i < active.lastIndex) {
+                if (i < questsToRun.lastIndex) {
                     val wait = 10 + (Math.random() * 11).toInt() // 10–20 s between quests
                     RunBus.log("Waiting ${wait}s before the next quest")
                     delay(wait * 1000L)
                 }
             }
-            RunBus.step("Finished")
+            RunBus.step(runAccountId, "Finished")
             return completed
         } catch (e: CancellationException) {
             RunBus.log("Stopped")
@@ -114,7 +158,7 @@ class QuestRunner(private val store: Store) {
                 if (tokenAlive(token)) {
                     RunBus.log("Discord returned a sign-in error, but the saved login still works — will retry next run")
                 } else {
-                    store.clearToken()
+                    runProfile?.let { store.clearTokenFor(it) }
                     RunBus.log("Discord no longer accepts the saved sign-in")
                     if (store.settings.value.notify) Notifier.alert("Sign in again", "Discord rejected the saved login.")
                 }
@@ -129,7 +173,7 @@ class QuestRunner(private val store: Store) {
                 if (tokenAlive(token)) {
                     RunBus.log("Gateway refused the sign-in, but the saved login still works — will retry next run")
                 } else {
-                    store.clearToken()
+                    runProfile?.let { store.clearTokenFor(it) }
                     RunBus.log("Discord no longer accepts the saved sign-in")
                     if (store.settings.value.notify) Notifier.alert("Sign in again", "Discord rejected the saved login.")
                 }
@@ -138,9 +182,9 @@ class QuestRunner(private val store: Store) {
         } finally {
             runToken = null
             // Stays open for a couple of minutes so back-to-back runs reuse it, unless we were signed out.
-            if (store.token == null) GatewayPool.shutdown() else GatewayPool.release()
+            GatewayPool.release(token)
             store.saveLog(RunBus.log.value)
-            RunBus.end()
+            RunBus.end(runAccountId)
         }
     }
 
@@ -156,8 +200,25 @@ class QuestRunner(private val store: Store) {
     private suspend fun fatalAuth(e: ApiException): Boolean =
         e.isAuth && runToken?.let { !tokenAlive(it) } == true
 
+    /**
+     * Finds a desktop-app session token for [accountId] in the installed Discord app's local storage.
+     * Returns null when Discord desktop isn't installed, isn't signed in as that account, or its
+     * saved sessions are all stale.
+     */
+    private suspend fun borrowDesktopSession(accountId: String?): String? {
+        if (accountId == null) return null
+        val candidates = DiscordBridge.tokens()
+        for (t in candidates) {
+            val me = runCatching {
+                DiscordApi(t, null, DiscordConfig.Identity.DESKTOP).me()
+            }.getOrNull()
+            if (me?.id == accountId) return t
+        }
+        return null
+    }
+
     private suspend fun tokenAlive(token: String): Boolean = try {
-        DiscordApi(token, InstallationId.get(store, token)).me() != null
+        DiscordApi(token, InstallationId.get(store, token, runIdentity), runIdentity).me() != null
     } catch (e: ApiException) {
         !e.isAuth
     } catch (e: Exception) {
@@ -171,11 +232,11 @@ class QuestRunner(private val store: Store) {
         val info = quest.task
         if (info == null) {
             RunBus.log("Skipping ${quest.name}: unsupported task")
-            RunBus.update(quest.id) { it.copy(status = "SKIPPED") }
+            RunBus.update(runAccountId, quest.id) { it.copy(status = "SKIPPED") }
             return
         }
         if (!quest.isEnrolled) {
-            RunBus.step("Enrolling in ${quest.name}" + (quest.rewardText?.let { " · $it" } ?: ""))
+            RunBus.step(runAccountId, "Enrolling in ${quest.name}" + (quest.rewardText?.let { " · $it" } ?: ""))
             // The enroll call answers with the new user_status (it carries enrolled_at); keep it on the quest.
             api.enroll(quest)?.let { quest.json.put("user_status", it) }
             RunBus.debug("[${quest.name}] enrolled")
@@ -187,12 +248,12 @@ class QuestRunner(private val store: Store) {
         RunBus.log("[${quest.name}] " + if (ok) "completed" else "not completed")
         if (ok) {
             completed++
-            RunBus.update(quest.id) { it.copy(status = "COMPLETED", current = it.target) }
-            store.addRecord(QuestRecord(System.currentTimeMillis(), username, quest.name, quest.rewardText))
+            RunBus.update(runAccountId, quest.id) { it.copy(status = "COMPLETED", current = it.target) }
+            store.addRecord(QuestRecord(System.currentTimeMillis(), username, quest.name, quest.rewardText, runAccountId))
             if (store.settings.value.notify) Notifier.questDone(quest.name, quest.rewardText)
             store.webhook()?.let { Webhook.questDone(it, username, quest.name, quest.rewardText) }
         } else {
-            RunBus.update(quest.id) { it.copy(status = "FAILED") }
+            RunBus.update(runAccountId, quest.id) { it.copy(status = "FAILED") }
         }
     }
 
@@ -222,7 +283,7 @@ class QuestRunner(private val store: Store) {
         var bestServer = info.current
 
         RunBus.log("[${quest.name}] Watching")
-        RunBus.update(quest.id) { it.copy(status = "STARTING") }
+        RunBus.update(runAccountId, quest.id) { it.copy(status = "STARTING") }
 
         while (reported < info.target) {
             val now = System.currentTimeMillis()
@@ -254,7 +315,7 @@ class QuestRunner(private val store: Store) {
                     reported = if (!server.isNaN() && server > reported) minOf(info.target, server) else minOf(info.target, send)
                     lastSend = now
                     nextGap = 7000 + Math.random() * 2500
-                    RunBus.update(quest.id) { it.copy(status = "WATCHING", current = reported) }
+                    RunBus.update(runAccountId, quest.id) { it.copy(status = "WATCHING", current = reported) }
                     RunBus.debug("[${quest.name}] progress ${reported.toInt()}/${info.target.toInt()} s")
                     if (result != null && !result.isNull("completed_at")) return true
                 } catch (e: CancellationException) {
@@ -292,7 +353,7 @@ class QuestRunner(private val store: Store) {
         var errors = 0
 
         RunBus.log("[${quest.name}] Playing ${quest.appName}")
-        RunBus.update(quest.id) { it.copy(status = "PLAYING") }
+        RunBus.update(runAccountId, quest.id) { it.copy(status = "PLAYING") }
         gateway?.addActivity(quest.appName, quest.appId)
         try {
             while (elapsed < info.target) {
@@ -304,7 +365,7 @@ class QuestRunner(private val store: Store) {
                         val server = result?.optJSONObject("progress")?.optJSONObject(info.key)?.optDouble("value", 0.0) ?: 0.0
                         elapsed = if (server > 0) server else elapsed + interval / 1000.0
                         lastBeat = now
-                        RunBus.update(quest.id) { it.copy(current = minOf(elapsed, it.target)) }
+                        RunBus.update(runAccountId, quest.id) { it.copy(current = minOf(elapsed, it.target)) }
                         RunBus.debug("[${quest.name}] progress ${minOf(elapsed, info.target).toInt()}/${info.target.toInt()} s")
                         if (result != null && !result.isNull("completed_at")) return true
                     } catch (e: CancellationException) {

@@ -1,5 +1,6 @@
 ﻿package com.xicilus.questmate.data
 
+import com.xicilus.questmate.core.DiscordConfig
 import com.xicilus.questmate.core.Redactor
 import com.xicilus.questmate.core.RunBus
 import com.xicilus.questmate.core.UpdateInfo
@@ -155,10 +156,17 @@ class Store(dir: File? = null) {
 
     val token: String? get() = secret("token")
 
-    /** The last qos_token Discord sent in READY; belongs to the signed-in account only. */
-    var qosToken: String?
-        get() = secret("qos_token")
-        set(v) = setSecret("qos_token", v)
+    /** The saved token for a specific account — runs use this so they never depend on the active profile. */
+    fun tokenFor(profileId: String?): String? =
+        profileId?.let { secret("token_$it") } ?: token
+
+    /** The last qos_token Discord sent in READY; kept per account so sessions resume independently. */
+    fun qosToken(accountId: String?): String? =
+        accountId?.let { secret("qos_token_$it") ?: secret("qos_token") } ?: secret("qos_token")
+
+    fun setQosToken(accountId: String?, v: String?) {
+        if (accountId != null) setSecret("qos_token_$accountId", v) else setSecret("qos_token", v)
+    }
 
     /** The installation_id Discord issued to this install; kept across sign-outs. */
     var installationId: String?
@@ -191,24 +199,32 @@ class Store(dir: File? = null) {
         _accounts.value = list
     }
 
-    fun saveAccount(token: String, profile: Profile) {
+    fun saveAccount(token: String, profile: Profile, identity: DiscordConfig.Identity = DiscordConfig.Identity.DESKTOP) {
         Redactor.register(token)
         setSecret("token", token)
         setSecret("token_${profile.id}", token)
-        setSecret("qos_token", null)
+        setQosToken(profile.id, null)
         put("profile_id", profile.id)
         put("profile_name", profile.username)
+        put("ident_${profile.id}", identity.name)
         savePrefs()
         _profile.value = profile
         saveAccountsList(_accounts.value.filter { it.id != profile.id } + profile)
     }
+
+    /** The client identity this account's session was minted with. Legacy accounts default to desktop. */
+    fun identityOf(profileId: String?): DiscordConfig.Identity =
+        if (profileId != null && prefs.optString("ident_$profileId") == DiscordConfig.Identity.WEB.name) {
+            DiscordConfig.Identity.WEB
+        } else {
+            DiscordConfig.Identity.DESKTOP
+        }
 
     /** Switches the active account to a previously signed-in one. False if its token is gone. */
     fun switchAccount(profile: Profile): Boolean {
         val t = secret("token_${profile.id}")?.takeIf { it.isNotEmpty() } ?: return false
         Redactor.register(t)
         setSecret("token", t)
-        setSecret("qos_token", null)
         put("profile_id", profile.id)
         put("profile_name", profile.username)
         savePrefs()
@@ -219,7 +235,11 @@ class Store(dir: File? = null) {
     /** Forgets an account. If it was the active one, this signs out. */
     fun removeAccount(profile: Profile) {
         secrets.remove("token_${profile.id}")
+        secrets.remove("qos_token_${profile.id}")
         saveSecrets()
+        prefs.remove("ident_${profile.id}")
+        prefs.remove("last_run_at_${profile.id}")
+        savePrefs()
         val wasActive = _profile.value?.id == profile.id
         saveAccountsList(_accounts.value.filter { it.id != profile.id })
         if (wasActive) clearToken()
@@ -228,11 +248,24 @@ class Store(dir: File? = null) {
     /** The token was refused by Discord (changed password, logged out everywhere...): ask for a new sign-in. */
     fun clearToken() {
         setSecret("token", null)
+        setQosToken(_profile.value?.id, null)
         setSecret("qos_token", null)
         prefs.remove("profile_id")
         prefs.remove("profile_name")
         savePrefs()
         _profile.value = null
+    }
+
+    /** Drops one account's token after Discord rejects it. If it's the active profile, signs out fully. */
+    fun clearTokenFor(profile: Profile) {
+        if (_profile.value?.id == profile.id) {
+            clearToken()
+            return
+        }
+        secrets.remove("token_${profile.id}")
+        secrets.remove("qos_token_${profile.id}")
+        saveSecrets()
+        saveAccountsList(_accounts.value.filter { it.id != profile.id })
     }
 
     // ── Disclaimer ──────────────────────────────────────────────────────────
@@ -330,10 +363,14 @@ class Store(dir: File? = null) {
         }
     }
 
-    /** When the last quest run finished (epoch ms); the automatic schedule counts from here. */
-    var lastRunAt: Long
-        get() = prefs.optLong("last_run_at", 0L)
-        set(v) = put("last_run_at", v)
+    /** When the last quest run finished (epoch ms); the automatic schedule counts from here. Per account. */
+    fun lastRunAt(profileId: String?): Long =
+        profileId?.let { prefs.optLong("last_run_at_$it", -1L) }?.takeIf { it >= 0 }
+            ?: prefs.optLong("last_run_at", 0L)
+
+    fun setLastRunAt(profileId: String?, v: Long) {
+        if (profileId != null) put("last_run_at_$profileId", v) else put("last_run_at", v)
+    }
 
     companion object {
         fun defaultDir(): File {
