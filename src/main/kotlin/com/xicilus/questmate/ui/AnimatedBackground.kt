@@ -27,6 +27,9 @@ import org.jetbrains.skia.ImageInfo
 
 private val VideoTypes = setOf("mp4", "webm", "mkv", "mov", "avi", "m4v")
 
+/** Whether the wallpaper at [path] is a video, which is all the scaling settings apply to. */
+fun isVideoWallpaper(path: String): Boolean = File(path).extension.lowercase() in VideoTypes
+
 /** Frames closer together than this are skipped, which caps video at about 30 a second. */
 private const val MinFrameGapMicros = 30_000L
 
@@ -41,13 +44,17 @@ object BackgroundPlayback {
  * an animated GIF or WebP and a video play in a loop. Videos are silent.
  */
 @Composable
-fun rememberBackground(path: String?, optimize: Boolean = true): State<ImageBitmap?> {
-    val frame = remember(path, optimize) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(path, optimize) {
+fun rememberBackground(path: String?, optimize: Boolean = true, videoHeight: Int = 2160): State<ImageBitmap?> {
+    // Pictures are always shown as they are, so changing a video setting never reloads them.
+    val scaled = optimize && path != null && isVideoWallpaper(path)
+    // With optimizing off, the chosen resolution is ignored too.
+    val cap = if (scaled) videoHeight else Int.MAX_VALUE
+    val frame = remember(path, scaled, cap) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(path, scaled, cap) {
         if (path == null) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             try {
-                if (File(path).extension.lowercase() in VideoTypes) playVideo(path, frame, optimize) else playImage(path, frame, optimize)
+                if (isVideoWallpaper(path)) playVideo(path, frame, scaled, cap) else playImage(path, frame)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -82,30 +89,12 @@ private fun screenScale(width: Int, height: Int): Float {
     return maxOf(screenWidth.toFloat() / width, screenHeight.toFloat() / height).coerceAtMost(1f)
 }
 
-/** A wallpaper bigger than the screen costs speed and memory for detail nobody can see. */
-private fun fitToScreen(image: org.jetbrains.skia.Image): org.jetbrains.skia.Image {
-    val scale = screenScale(image.width, image.height)
-    if (scale >= 1f) return image
-    val width = (image.width * scale).toInt()
-    val height = (image.height * scale).toInt()
-    val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(width, height)
-    surface.canvas.drawImageRect(
-        image,
-        org.jetbrains.skia.Rect.makeWH(image.width.toFloat(), image.height.toFloat()),
-        org.jetbrains.skia.Rect.makeWH(width.toFloat(), height.toFloat()),
-        org.jetbrains.skia.SamplingMode.MITCHELL,
-        null,
-        true
-    )
-    return surface.makeImageSnapshot()
-}
-
-private suspend fun playImage(path: String, frame: MutableState<ImageBitmap?>, optimize: Boolean) {
+private suspend fun playImage(path: String, frame: MutableState<ImageBitmap?>) {
     val bytes = File(path).readBytes()
     val codec = Codec.makeFromData(Data.makeFromBytes(bytes))
     if (codec.frameCount <= 1) {
         val image = org.jetbrains.skia.Image.makeFromEncoded(bytes)
-        frame.value = (if (optimize) fitToScreen(image) else image).toComposeImageBitmap()
+        frame.value = image.toComposeImageBitmap()
         return
     }
     val info = ImageInfo(codec.width, codec.height, ColorType.BGRA_8888, ColorAlphaType.PREMUL)
@@ -130,7 +119,7 @@ private suspend fun playImage(path: String, frame: MutableState<ImageBitmap?>, o
     }
 }
 
-private suspend fun playVideo(path: String, frame: MutableState<ImageBitmap?>, optimize: Boolean) {
+private suspend fun playVideo(path: String, frame: MutableState<ImageBitmap?>, optimize: Boolean, videoHeight: Int) {
     // Videos bigger than the screen are converted at screen size, which saves a lot of copying.
     val grabber = FFmpegFrameGrabber(path)
     try {
@@ -138,7 +127,10 @@ private suspend fun playVideo(path: String, frame: MutableState<ImageBitmap?>, o
         // Decode on every processor core instead of one.
         grabber.setVideoOption("threads", "0")
         grabber.start()
-        val scale = if (optimize) screenScale(grabber.imageWidth, grabber.imageHeight) else 1f
+        val screen = if (optimize) screenScale(grabber.imageWidth, grabber.imageHeight) else 1f
+        // "720p" and the like count the shorter side, so upright videos are capped the same way. Never enlarges.
+        val cap = videoHeight.toFloat() / minOf(grabber.imageWidth, grabber.imageHeight).coerceAtLeast(1)
+        val scale = minOf(screen, cap)
         if (scale < 1f) {
             val width = (grabber.imageWidth * scale).toInt() / 2 * 2
             val height = (grabber.imageHeight * scale).toInt() / 2 * 2

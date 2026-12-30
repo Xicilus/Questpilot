@@ -37,7 +37,9 @@ data class Settings(
     /** Tint strength in percent for clear ("Remove tint") glass. */
     val glassTint: Int = 16,
     /** Takes the blur off too, when the tint is removed. */
-    val glassNoBlur: Boolean = false
+    val glassNoBlur: Boolean = false,
+    /** The most lines a video wallpaper is shown at: 480, 720, 1080 or 2160. */
+    val videoHeight: Int = 2160
 )
 
 /** The Discord account that is signed in. The token itself never leaves the encrypted store. */

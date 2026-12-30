@@ -141,7 +141,8 @@ class Store(dir: File? = null) {
             glassBlurOnly = bool("glassBlurOnly", d.glassBlurOnly),
             optimizeWallpaper = bool("optimizeWallpaper", d.optimizeWallpaper),
             glassTint = int("glassTint", d.glassTint).coerceIn(0, 80),
-            glassNoBlur = bool("glassNoBlur", d.glassNoBlur)
+            glassNoBlur = bool("glassNoBlur", d.glassNoBlur),
+            videoHeight = int("videoHeight", d.videoHeight)
         )
     }
 
@@ -165,6 +166,7 @@ class Store(dir: File? = null) {
         put("optimizeWallpaper", s.optimizeWallpaper)
         put("glassTint", s.glassTint)
         put("glassNoBlur", s.glassNoBlur)
+        put("videoHeight", s.videoHeight)
         RunBus.verbose = s.verboseLog
     }
 

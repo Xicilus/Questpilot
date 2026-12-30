@@ -39,6 +39,8 @@ class DiscordWebView {
     @Volatile private var browser: CefBrowser? = null
     @Volatile private var closed = false
     @Volatile private var pageTitle = ""
+    /** When the login page was last asked for, so a slow load is not restarted over and over. */
+    @Volatile private var askedAt = 0L
     /**
      * This sign-in's private session: an in-memory CefRequestContext, so cookies and storage are
      * completely isolated from every other sign-in (and from the global context). Disposed on close.
@@ -117,6 +119,8 @@ class DiscordWebView {
                         errorText: String,
                         failedUrl: String
                     ) {
+                        // ERR_ABORTED only means one navigation replaced another.
+                        if (errorCode == CefLoadHandler.ErrorCode.ERR_ABORTED) return
                         if (frame.isMain && browser === this@DiscordWebView.browser) {
                             this@DiscordWebView.progress = 0
                             log("load error $errorCode $errorText for $failedUrl")
@@ -129,12 +133,21 @@ class DiscordWebView {
                 requestContext = ctx
                 val b = client.createBrowser(LOGIN_URL, false, false, ctx)
                 browser = b
+                askedAt = System.currentTimeMillis()
                 component = b.uiComponent
                 ready = true
             } catch (t: Throwable) {
                 log("init failed: $t")
                 t.stackTrace.take(8).forEach { log("  at $it") }
-                failed = "Couldn't start the browser: ${t.message}"
+                if (isCefInitFailure(t)) {
+                    // CefAppState is JVM-global: once native init fails every retry throws
+                    // INITIALIZATION_FAILED. Wipe the (possibly corrupt) bundle once and relaunch
+                    // so the next start downloads clean natives.
+                    failed = "The browser engine failed to start — repairing and restarting…"
+                    healAndRelaunch()
+                } else {
+                    failed = "Couldn't start the browser: ${t.message}"
+                }
             }
         }
     }
@@ -205,11 +218,18 @@ class DiscordWebView {
         onBrowser { it.loadURL("about:blank") }
     }
 
-    /** Self-heal: if the page was unloaded, send it back to the login URL. */
+    /**
+     * Self-heal: if the page was unloaded or never started, send it back to the login URL.
+     * This is called every second, so it waits before asking again: a new load cancels the one
+     * still on its way, and the page would never arrive.
+     */
     fun ensureLoginPage() {
-        if (url.isBlank() || url.startsWith("about:")) {
-            onBrowser { it.loadURL(LOGIN_URL) }
-        }
+        if (url.isNotBlank() && !url.startsWith("about:")) return
+        val now = System.currentTimeMillis()
+        if (now - askedAt < 20_000) return
+        askedAt = now
+        log("no page yet, asking for the login page again")
+        onBrowser { it.loadURL(LOGIN_URL) }
     }
 
     /** Closes just this browser — the shared CEF app stays alive for the next sign-in attempt. */
@@ -247,6 +267,7 @@ class DiscordWebView {
         private const val TITLE_PREFIX = "QM_TOKEN:"
 
         @Volatile private var sharedApp: CefApp? = null
+        @Volatile private var appFailed = false
         private val appLock = Any()
 
         @Volatile private var instance: DiscordWebView? = null
@@ -265,10 +286,11 @@ class DiscordWebView {
 
         /** CEF initializes once per process — every sign-in gets its own client on this app. */
         private fun sharedApp(): CefApp = synchronized(appLock) {
+            // A failed CefAppBuilder.build() leaves the native side half-initialized; calling it
+            // again can only dig the hole deeper, so the failure is cached for the session.
+            if (appFailed) throw IllegalStateException("The browser engine failed earlier in this session")
             sharedApp ?: run {
-                val installDir = runCatching {
-                    File(System.getenv("LOCALAPPDATA") ?: System.getProperty("java.io.tmpdir"), "QuestPilot/jcef-bundle")
-                }.getOrElse { File(System.getProperty("java.io.tmpdir"), "questpilot-jcef") }
+                val installDir = installDir()
                 val appBuilder = CefAppBuilder()
                 appBuilder.setInstallDir(installDir)
                 // Present as the Discord desktop client (Electron) so discord.com mints a desktop
@@ -287,7 +309,67 @@ class DiscordWebView {
                 // heavy login page load much faster on repeat sign-ins.
                 appBuilder.cefSettings.root_cache_path = installDir.absolutePath
                 appBuilder.cefSettings.cache_path = File(installDir, "cache").absolutePath
-                appBuilder.build().also { sharedApp = it }
+                try {
+                    appBuilder.build().also { sharedApp = it }
+                } catch (t: Throwable) {
+                    appFailed = true
+                    throw t
+                }
+            }
+        }
+
+        private fun installDir(): File = runCatching {
+            File(System.getenv("LOCALAPPDATA") ?: System.getProperty("java.io.tmpdir"), "QuestPilot/jcef-bundle")
+        }.getOrElse { File(System.getProperty("java.io.tmpdir"), "questpilot-jcef") }
+
+        /** True when the failure is CEF's own init (native CefInitialize), not a page problem. */
+        private fun isCefInitFailure(t: Throwable): Boolean {
+            if (runCatching { CefApp.getState() }.getOrNull() == CefApp.CefAppState.INITIALIZATION_FAILED) return true
+            var c: Throwable? = t
+            while (c != null) {
+                if (c is me.friwi.jcefmaven.CefInitializationException) return true
+                if (c.message?.contains("INITIALIZATION_FAILED") == true) return true
+                c = c.cause
+            }
+            return false
+        }
+
+        /**
+         * Wipes the JCEF bundle once (a marker prevents loops) and relaunches the app, so a
+         * corrupt native download gets a clean reinstall on the next start.
+         */
+        private fun healAndRelaunch() {
+            thread(name = "cef-heal", isDaemon = true) {
+                try {
+                    val dir = installDir()
+                    val marker = File(dir.parentFile, ".jcef-reset")
+                    if (!marker.exists()) {
+                        marker.writeText("reset ${System.currentTimeMillis()}")
+                        log("wiping jcef bundle for a clean reinstall")
+                        dir.deleteRecursively()
+                    }
+                    relaunch()
+                } catch (t: Throwable) {
+                    log("heal failed: $t")
+                }
+            }
+        }
+
+        /** Starts a fresh copy of the app, then exits this one. No-op outside a packaged build. */
+        private fun relaunch() {
+            val exe = runCatching { File(System.getProperty("jpackage.app-path")) }
+                .getOrNull()?.takeIf { it.isFile }
+                ?: run {
+                    // jpackage layout: <AppDir>/<Name>.exe beside the runtime\ folder.
+                    File(System.getProperty("java.home") ?: return).parentFile
+                        ?.let { File(it, "QuestPilot.exe") }?.takeIf { it.isFile }
+                }
+            if (exe != null) {
+                runCatching {
+                    ProcessBuilder(exe.absolutePath).start()
+                    log("relaunched ${exe.name} after CEF repair")
+                }
+                kotlin.system.exitProcess(0)
             }
         }
 

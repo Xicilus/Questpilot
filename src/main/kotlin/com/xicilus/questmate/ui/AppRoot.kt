@@ -124,7 +124,7 @@ private fun MainShell(
     var planeRuns by remember { mutableStateOf(0) }
 
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
-    val frames = rememberBackground(settings.backgroundImage, settings.optimizeWallpaper)
+    val frames = rememberBackground(settings.backgroundImage, settings.optimizeWallpaper, settings.videoHeight)
     // Glass needs something behind it: without a background of the user's own, use a soft accent gradient.
     val backdrop = gradientColors(settings.gradient)
         ?: if ((settings.liquidGlass || settings.frosted) && settings.backgroundImage == null) {

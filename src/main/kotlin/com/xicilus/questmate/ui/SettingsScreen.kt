@@ -153,6 +153,8 @@ fun SettingsScreen(
                             glassBlurOnly = s.glassBlurOnly,
                             glassTint = s.glassTint,
                             onGlassTint = { t -> vm.updateSettings { it.copy(glassTint = t) } },
+                            videoHeight = s.videoHeight,
+                            onVideoHeight = { h -> vm.updateSettings { it.copy(videoHeight = h) } },
                             glassNoBlur = s.glassNoBlur,
                             onGlassNoBlur = { n -> vm.updateSettings { it.copy(glassNoBlur = n) } },
                             optimize = s.optimizeWallpaper,
@@ -198,6 +200,8 @@ fun SettingsScreen(
                         glassBlurOnly = s.glassBlurOnly,
                         glassTint = s.glassTint,
                         onGlassTint = { t -> vm.updateSettings { it.copy(glassTint = t) } },
+                        videoHeight = s.videoHeight,
+                        onVideoHeight = { h -> vm.updateSettings { it.copy(videoHeight = h) } },
                         glassNoBlur = s.glassNoBlur,
                         onGlassNoBlur = { n -> vm.updateSettings { it.copy(glassNoBlur = n) } },
                         optimize = s.optimizeWallpaper,
@@ -312,6 +316,8 @@ private fun AppearanceCard(
     glassBlurOnly: Boolean,
     glassTint: Int,
     onGlassTint: (Int) -> Unit,
+    videoHeight: Int,
+    onVideoHeight: (Int) -> Unit,
     glassNoBlur: Boolean,
     onGlassNoBlur: (Boolean) -> Unit,
     optimize: Boolean,
@@ -386,13 +392,29 @@ private fun AppearanceCard(
                 borderColor = BrandPurple.copy(alpha = 0.24f)
             )
         }
-        if (backgroundImage != null) {
+        if (backgroundImage != null && isVideoWallpaper(backgroundImage)) {
             ToggleRow(
                 title = "Optimize video scaling to improve performance",
-                subtitle = "Loads wallpapers bigger than your screen at screen size",
+                subtitle = "Loads videos at your screen size or the resolution below",
                 checked = optimize,
                 onChange = onOptimize
             )
+            if (optimize) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Video resolution",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurface
+                )
+                Spacer(Modifier.height(6.dp))
+                SegmentedControl(
+                    options = listOf(480 to "480p", 720 to "720p", 1080 to "1080p", 2160 to "4K"),
+                    selected = videoHeight,
+                    onSelect = onVideoHeight,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+            }
         }
         if (!liquid) {
             ToggleRow(
