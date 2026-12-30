@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -128,16 +130,15 @@ val DiscordLogoMark: ImageVector by lazy {
 }
 
 
-/** The real QuestPilot app icon (resources/icon.png), used for the brand mark. */
+/** The QuestPilot brand mark: the plane on its blue disc. */
 @Composable
 fun QuestPilotMark(size: Dp, shape: Shape = PillShape) {
     @Suppress("NAME_SHADOWING") val shape: Shape = PillShape
-    Image(
-        painter = painterResource("/icon.png"),
-        contentDescription = "QuestPilot",
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.size(size).liquid(shape).clip(shape)
-    )
+    // Drawn from the same outline as the flying plane, so the two match exactly at any size.
+    Canvas(Modifier.size(size).liquid(shape).clip(shape).background(LogoBlue)) {
+        val plane = planePath(this.size.width * LogoPlaneFill)
+        translate(center.x, center.y) { drawPath(plane, Color.White) }
+    }
 }
 
 @Composable
@@ -169,8 +170,8 @@ fun AppCard(
                 if (background != null) Modifier.background(background)
                 else Modifier.background(cs.surface)
             )
-            // Glass draws its own lit rim, so the flat hairline is left off.
-            .border(1.dp, borderColor ?: if (glass) Color.Transparent else cs.outlineVariant, outline)
+            // Glass draws its own whitish rim (or none, with the outline off), so no coloured hairline.
+            .border(1.dp, if (glass) Color.Transparent else borderColor ?: cs.outlineVariant, outline)
     ) {
         GlassBackdrop(Modifier.matchParentSize(), GlassCorner)
         Column(Modifier.fillMaxWidth().padding(padding), content = content)
@@ -276,7 +277,8 @@ fun StatTile(
 ) {
     val cs = MaterialTheme.colorScheme
     Row(
-        modifier.liquid(PillShape).padding(horizontal = 4.dp, vertical = 6.dp),
+        // Not clickable, so no hover pill.
+        modifier.padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
@@ -663,6 +665,7 @@ fun <T> SegmentedControl(
     val slider = rememberSlidingPill(selectedIndex, Size(1.08f, 1.3f))
     val lit by remember(slider) { derivedStateOf { slider.over } }
     val currentOptions by rememberUpdatedState(options)
+    val dark = LocalExtra.current.isDark
     fun indexAt(x: Float, width: Int) =
         (x / width * currentOptions.size - 0.5f).coerceIn(0f, (currentOptions.size - 1).toFloat())
     Row(
@@ -684,15 +687,29 @@ fun <T> SegmentedControl(
                 val gap = 4.dp.toPx()
                 val width = (size.width - gap * (options.size - 1)) / options.size
                 val centre = Offset(slider.at * (width + gap) + width / 2f, size.height / 2f)
-                with(slider) { drawPill(centre, Size(width, size.height), BrandPurple) }
-            },
+                if (GLASS_PILL) drawGlassPill(slider, centre, Size(width, size.height), dark)
+                else with(slider) { drawPill(centre, Size(width, size.height), BrandPurple) }
+            }
+            .pillLens(
+                slider,
+                vertical = false,
+                centreOf = {
+                    val gap = 4.dp.toPx()
+                    val width = (it.width - gap * (currentOptions.size - 1)) / currentOptions.size
+                    Offset(slider.at * (width + gap) + width / 2f, it.height / 2f)
+                },
+                baseOf = {
+                    val gap = 4.dp.toPx()
+                    Size((it.width - gap * (currentOptions.size - 1)) / currentOptions.size, it.height)
+                }
+            ),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         options.forEachIndexed { index, (value, label) ->
             val active = index == lit
             val fg by androidx.compose.animation.animateColorAsState(
-                targetValue = if (active) Color.White else cs.onSurfaceVariant,
+                targetValue = if (active) (if (GLASS_PILL) pillInk() else Color.White) else cs.onSurfaceVariant,
                 animationSpec = tween(200),
                 label = "segmentFg"
             )
@@ -721,12 +738,16 @@ fun <T> SegmentedControl(
     }
 }
 
+private val avatarCache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
+
 /** Fetches a remote avatar (Discord CDN) once per URL; null while loading or on failure. */
 @Composable
 private fun rememberRemoteAvatar(url: String?): ImageBitmap? {
-    var bmp by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var bmp by remember(url) { mutableStateOf(url?.let { avatarCache[it] }) }
     LaunchedEffect(url) {
         if (url.isNullOrBlank()) { bmp = null; return@LaunchedEffect }
+        // Already downloaded this session: switching tabs shows it at once.
+        if (bmp != null) return@LaunchedEffect
         bmp = withContext(Dispatchers.IO) {
             runCatching {
                 Http.client.newCall(Request.Builder().url(url).build()).execute().use { res ->
@@ -736,6 +757,7 @@ private fun rememberRemoteAvatar(url: String?): ImageBitmap? {
                 }
             }.getOrNull()
         }
+        bmp?.let { avatarCache[url] = it }
     }
     return bmp
 }
@@ -894,31 +916,42 @@ internal fun ToggleRow(
 
 /** App background: flat color, or the user's custom image dimmed just enough to stay readable. */
 @Composable
-fun QuestBackdrop(imagePath: String? = null, modifier: Modifier = Modifier, gradient: List<Color>? = null, glass: Boolean = false) {
+fun QuestBackdrop(
+    imagePath: String? = null,
+    modifier: Modifier = Modifier,
+    gradient: List<Color>? = null,
+    glass: Boolean = false,
+    frames: androidx.compose.runtime.State<ImageBitmap?>? = null
+) {
     val cs = MaterialTheme.colorScheme
     val extra = LocalExtra.current
-    val bitmap = remember(imagePath) {
-        imagePath?.let { path ->
-            runCatching {
-                org.jetbrains.skia.Image
-                    .makeFromEncoded(java.io.File(path).readBytes())
-                    .toComposeImageBitmap()
-            }.getOrNull()
-        }
-    }
+    val source = frames ?: rememberBackground(imagePath)
+    val hasImage by remember(source) { derivedStateOf { source.value != null } }
     Box(modifier.fillMaxSize().background(cs.background)) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+        if (hasImage) {
+            // Drawn on a canvas so each new video frame only redraws, without recomposing.
+            Canvas(Modifier.fillMaxSize()) {
+                val bitmap = source.value ?: return@Canvas
+                val scale = maxOf(size.width / bitmap.width, size.height / bitmap.height)
+                val width = (bitmap.width * scale).roundToInt()
+                val height = (bitmap.height * scale).roundToInt()
+                clipRect {
+                    drawImage(
+                        bitmap,
+                        dstOffset = androidx.compose.ui.unit.IntOffset((size.width.roundToInt() - width) / 2, (size.height.roundToInt() - height) / 2),
+                        dstSize = androidx.compose.ui.unit.IntSize(width, height)
+                    )
+                }
+            }
             // Scrim keeps cards and text legible over busy wallpapers.
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(cs.background.copy(alpha = if (glass) (if (extra.isDark) 0.22f else 0f) else if (extra.isDark) 0.45f else 0.50f))
+                    .background(
+                        // With glass in dark mode the dim is neutral black, to match the panels.
+                        if (glass && extra.isDark) Color.Black.copy(alpha = 0.22f)
+                        else cs.background.copy(alpha = if (glass) 0f else if (extra.isDark) 0.45f else 0.50f)
+                    )
             )
         } else if (gradient != null) {
             // Blended into the base colour so text stays readable.

@@ -83,7 +83,12 @@ fun IntervalDialog(current: Int, onSave: (Int) -> Unit, onCancel: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Slider(
+                if (GLASS_PILL) QuestSlider(
+                    index.roundToInt(),
+                    { index = it.toFloat() },
+                    0..options.lastIndex,
+                    Modifier.fillMaxWidth()
+                ) else Slider(
                     value = index,
                     onValueChange = { index = it.roundToInt().toFloat() },
                     valueRange = 0f..options.lastIndex.toFloat(),

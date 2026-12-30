@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,8 +51,6 @@ import com.xicilus.questmate.data.RunInterval
 import com.xicilus.questmate.data.Settings
 import com.xicilus.questmate.data.ThemeMode
 import java.io.File
-import javax.swing.JFileChooser
-import javax.swing.filechooser.FileNameExtensionFilter
 
 @Composable
 fun SettingsScreen(
@@ -60,8 +60,8 @@ fun SettingsScreen(
 ) {
     val pickWallpaper = {
         // The native Windows file window (File Explorer), not Swing's chooser.
-        val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Choose a background image", java.awt.FileDialog.LOAD)
-        dialog.file = "*.jpg;*.jpeg;*.jfif;*.png;*.webp;*.bmp;*.gif"
+        val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Choose a background image or video", java.awt.FileDialog.LOAD)
+        dialog.file = "*.jpg;*.jpeg;*.jfif;*.png;*.webp;*.bmp;*.gif;*.mp4;*.webm;*.mkv;*.mov;*.avi;*.m4v"
         dialog.isVisible = true
         val name = dialog.file
         if (name != null) {
@@ -98,15 +98,18 @@ fun SettingsScreen(
                 title = "Settings",
                 subtitle = "Customize your run, notifications, appearance and more."
             )
+            Spacer(Modifier.height(10.dp))
+            TokenNote()
             Spacer(Modifier.height(18.dp))
 
             if (twoColumn) {
+                // Both columns take the taller one's height, so their last cards end level.
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                     horizontalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
                     Column(
-                        Modifier.weight(1.08f),
+                        Modifier.weight(1.08f).fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         QuestsCard(
@@ -125,10 +128,10 @@ fun SettingsScreen(
                             onCheckNow = { vm.checkUpdates() },
                             onUpdate = { info -> vm.startUpdate(info) }
                         )
-                        OpenSourceCard(onOpenRepository = { uriHandler.openUri(AppInfo.REPO_URL) }, onLicense = onLicense)
+                        OpenSourceCard(onOpenRepository = { uriHandler.openUri(AppInfo.REPO_URL) }, onLicense = onLicense, modifier = Modifier.weight(1f))
                     }
                     Column(
-                        Modifier.weight(0.92f),
+                        Modifier.weight(0.92f).fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         AppearanceCard(
@@ -148,15 +151,23 @@ fun SettingsScreen(
                             onPickWallpaper = pickWallpaper,
                             onClearWallpaper = clearWallpaper,
                             glassBlurOnly = s.glassBlurOnly,
+                            glassTint = s.glassTint,
+                            onGlassTint = { t -> vm.updateSettings { it.copy(glassTint = t) } },
+                            glassNoBlur = s.glassNoBlur,
+                            onGlassNoBlur = { n -> vm.updateSettings { it.copy(glassNoBlur = n) } },
+                            optimize = s.optimizeWallpaper,
+                            onOptimize = { v -> vm.updateSettings { it.copy(optimizeWallpaper = v) } },
                             onGlassBlurOnly = { b -> vm.updateSettings { it.copy(glassBlurOnly = b) } }
                         )
                         AccountCard(
                             profile = profile,
                             onLogin = onLogin,
-                            onSignOut = { confirmLogout = true }
+                            onSignOut = { confirmLogout = true },
+                            modifier = if (accounts.isEmpty()) Modifier.weight(1f) else Modifier
                         )
                         if (accounts.isNotEmpty()) {
                             SavedAccountsCard(
+                                modifier = Modifier.weight(1f),
                                 accounts = accounts,
                                 profile = profile,
                                 running = running,
@@ -164,7 +175,6 @@ fun SettingsScreen(
                                 onRemove = { a -> vm.removeAccount(a) }
                             )
                         }
-                        SettingsFooter()
                     }
                 }
             } else {
@@ -186,6 +196,12 @@ fun SettingsScreen(
                         onPickWallpaper = pickWallpaper,
                         onClearWallpaper = clearWallpaper,
                         glassBlurOnly = s.glassBlurOnly,
+                        glassTint = s.glassTint,
+                        onGlassTint = { t -> vm.updateSettings { it.copy(glassTint = t) } },
+                        glassNoBlur = s.glassNoBlur,
+                        onGlassNoBlur = { n -> vm.updateSettings { it.copy(glassNoBlur = n) } },
+                        optimize = s.optimizeWallpaper,
+                        onOptimize = { v -> vm.updateSettings { it.copy(optimizeWallpaper = v) } },
                         onGlassBlurOnly = { b -> vm.updateSettings { it.copy(glassBlurOnly = b) } }
                     )
                     QuestsCard(
@@ -215,7 +231,6 @@ fun SettingsScreen(
                             onRemove = { a -> vm.removeAccount(a) }
                         )
                     }
-                    SettingsFooter()
                 }
             }
         }
@@ -295,6 +310,12 @@ private fun AppearanceCard(
     onPickWallpaper: () -> Unit,
     onClearWallpaper: () -> Unit,
     glassBlurOnly: Boolean,
+    glassTint: Int,
+    onGlassTint: (Int) -> Unit,
+    glassNoBlur: Boolean,
+    onGlassNoBlur: (Boolean) -> Unit,
+    optimize: Boolean,
+    onOptimize: (Boolean) -> Unit,
     onGlassBlurOnly: (Boolean) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -326,7 +347,7 @@ private fun AppearanceCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Background image",
+                    "Background image or video",
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     color = cs.onSurface
@@ -365,7 +386,15 @@ private fun AppearanceCard(
                 borderColor = BrandPurple.copy(alpha = 0.24f)
             )
         }
-        if (backgroundImage != null && !liquid) {
+        if (backgroundImage != null) {
+            ToggleRow(
+                title = "Optimize video scaling to improve performance",
+                subtitle = "Loads wallpapers bigger than your screen at screen size",
+                checked = optimize,
+                onChange = onOptimize
+            )
+        }
+        if (!liquid) {
             ToggleRow(
                 title = "Frosted glass",
                 subtitle = "Soft blur behind cards and the sidebar",
@@ -373,32 +402,70 @@ private fun AppearanceCard(
                 onChange = onFrosted
             )
         }
-        if (backgroundImage != null || gradient != null) {
+        ToggleRow(
+            title = "Liquid glass",
+            subtitle = "Panels bend and blur the background; replaces frosted glass",
+            checked = liquid,
+            onChange = onLiquid
+        )
+        if (liquid) {
             ToggleRow(
-                title = "Liquid glass",
-                subtitle = "Panels bend and blur the background; replaces frosted glass",
-                checked = liquid,
-                onChange = onLiquid
+                title = "Remove tint",
+                subtitle = "Choose how much tint the glass keeps",
+                checked = glassBlurOnly,
+                onChange = onGlassBlurOnly
             )
-            if (liquid) {
+            if (glassBlurOnly) {
                 ToggleRow(
-                    title = "Blur only",
-                    subtitle = "Soft blur with a plain light or dark shade, no colour",
-                    checked = glassBlurOnly,
-                    onChange = onGlassBlurOnly
+                    title = "Remove blur",
+                    subtitle = "Clear glass that only bends the background",
+                    checked = glassNoBlur,
+                    onChange = onGlassNoBlur
                 )
-                ToggleRow(
-                    title = "Glass outline",
-                    subtitle = "Lit rim around the glass panels",
-                    checked = glassOutline,
-                    onChange = onGlassOutline
-                )
+                TintSlider(glassTint, onGlassTint)
             }
+            ToggleRow(
+                title = "Glass outline",
+                subtitle = "Lit rim around the glass panels",
+                checked = glassOutline,
+                onChange = onGlassOutline
+            )
         }
         Spacer(Modifier.height(8.dp))
         AccentPicker(accent, onAccent)
         Spacer(Modifier.height(8.dp))
         GradientPicker(gradient, onGradient)
+    }
+}
+
+/** How much shade clear glass keeps. The range matches what the settings store accepts. */
+@Composable
+private fun TintSlider(percent: Int, onChange: (Int) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Tint strength",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurface
+            )
+            Text(
+                "$percent%",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = BrandPurple
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TintMark(filled = false, color = cs.onSurfaceVariant)
+            Spacer(Modifier.width(14.dp))
+            QuestSlider(percent, onChange, 0..80, Modifier.weight(1f))
+            Spacer(Modifier.width(14.dp))
+            TintMark(filled = true, color = cs.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(4.dp))
     }
 }
 
@@ -564,10 +631,10 @@ private fun UpdatesCard(
 }
 
 @Composable
-private fun OpenSourceCard(onOpenRepository: () -> Unit, onLicense: () -> Unit) {
+private fun OpenSourceCard(onOpenRepository: () -> Unit, onLicense: () -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     val extra = LocalExtra.current
-    AppCard(Modifier.fillMaxWidth()) {
+    AppCard(modifier.fillMaxWidth()) {
         CardHeader(
             icon = AppIcons.Code,
             title = "Open source",
@@ -591,17 +658,6 @@ private fun OpenSourceCard(onOpenRepository: () -> Unit, onLicense: () -> Unit) 
             }
         }
         Spacer(Modifier.height(12.dp))
-        SoftButton(
-            text = "Open repository",
-            onClick = onOpenRepository,
-            modifier = Modifier.fillMaxWidth(),
-            height = 44.dp,
-            icon = AppIcons.ExternalLink,
-            tint = BrandPurple,
-            containerColor = BrandPurple.copy(alpha = 0.08f),
-            borderColor = BrandPurple.copy(alpha = 0.22f)
-        )
-        Spacer(Modifier.height(6.dp))
         HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.8f))
         Row(
             Modifier
@@ -632,14 +688,53 @@ private fun OpenSourceCard(onOpenRepository: () -> Unit, onLicense: () -> Unit) 
                 modifier = Modifier.size(18.dp)
             )
         }
+        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.8f))
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.Top) {
+            Icon(
+                AppIcons.Shield,
+                contentDescription = null,
+                tint = extra.warning,
+                modifier = Modifier.padding(top = 2.dp).size(18.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Third-party client: use at your own risk",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "QuestPilot is not made or endorsed by Discord. Automating your account is against " +
+                        "Discord's Terms of Service and can get it limited or banned.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+            }
+        }
+        // Takes up any spare height, so the button sits at the bottom of the card.
+        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(14.dp))
+        SoftButton(
+            text = "Open repository",
+            onClick = onOpenRepository,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+            icon = AppIcons.ExternalLink,
+            tint = BrandPurple,
+            containerColor = BrandPurple.copy(alpha = 0.08f),
+            borderColor = BrandPurple.copy(alpha = 0.22f)
+        )
     }
 }
 
 @Composable
-private fun AccountCard(profile: Profile?, onLogin: () -> Unit, onSignOut: () -> Unit) {
+private fun AccountCard(profile: Profile?, onLogin: () -> Unit, onSignOut: () -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     val extra = LocalExtra.current
-    AppCard(Modifier.fillMaxWidth(), stretch = true) {
+    AppCard(modifier.fillMaxWidth(), stretch = true) {
         CardHeader(
             icon = AppIcons.Users,
             title = "Account",
@@ -712,11 +807,12 @@ private fun SavedAccountsCard(
     profile: Profile?,
     running: Boolean,
     onSwitch: (Profile) -> Unit,
-    onRemove: (Profile) -> Unit
+    onRemove: (Profile) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
     val extra = LocalExtra.current
-    AppCard(Modifier.fillMaxWidth(), stretch = true) {
+    AppCard(modifier.fillMaxWidth(), stretch = true) {
         CardHeader(
             icon = AppIcons.Users,
             title = "Saved accounts",
@@ -798,7 +894,7 @@ private fun SavedAccountsCard(
 }
 
 @Composable
-private fun SettingsFooter() {
+private fun TokenNote() {
     val cs = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -812,7 +908,7 @@ private fun SettingsFooter() {
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            "QuestPilot ${Updater.currentVersion()} (desktop) · your token is stored encrypted here and only sent to Discord",
+            "Your token is stored encrypted on this PC and is only sent to Discord.",
             style = MaterialTheme.typography.labelSmall,
             lineHeight = 17.sp,
             color = cs.onSurfaceVariant

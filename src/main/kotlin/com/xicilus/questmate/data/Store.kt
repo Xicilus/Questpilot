@@ -138,7 +138,10 @@ class Store(dir: File? = null) {
             frosted = bool("frosted", d.frosted),
             liquidGlass = bool("liquidGlass", d.liquidGlass),
             glassOutline = bool("glassOutline", d.glassOutline),
-            glassBlurOnly = bool("glassBlurOnly", d.glassBlurOnly)
+            glassBlurOnly = bool("glassBlurOnly", d.glassBlurOnly),
+            optimizeWallpaper = bool("optimizeWallpaper", d.optimizeWallpaper),
+            glassTint = int("glassTint", d.glassTint).coerceIn(0, 80),
+            glassNoBlur = bool("glassNoBlur", d.glassNoBlur)
         )
     }
 
@@ -159,6 +162,9 @@ class Store(dir: File? = null) {
         put("liquidGlass", s.liquidGlass)
         put("glassOutline", s.glassOutline)
         put("glassBlurOnly", s.glassBlurOnly)
+        put("optimizeWallpaper", s.optimizeWallpaper)
+        put("glassTint", s.glassTint)
+        put("glassNoBlur", s.glassNoBlur)
         RunBus.verbose = s.verboseLog
     }
 

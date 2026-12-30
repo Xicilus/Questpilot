@@ -407,69 +407,6 @@ private fun RunControlButton(
 }
 
 @Composable
-private fun HeroBanner() {
-    val cs = MaterialTheme.colorScheme
-    val shape = glassShape(RoundedCornerShape(14.dp))
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(104.dp)
-            .liquid(shape, stretch = false)
-            .clip(shape)
-            .background(cs.surface)
-            .border(1.dp, if (LocalGlass.current != null) Color.Transparent else cs.outlineVariant, shape)
-    ) {
-    GlassBackdrop(Modifier.matchParentSize(), GlassCorner)
-    Row(
-        Modifier.fillMaxSize().padding(horizontal = 24.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(DiscordBlurple),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                DiscordLogoMark,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(30.dp)
-            )
-        }
-        Spacer(Modifier.width(18.dp))
-        Column {
-            Text(
-                "QuestPilot",
-                color = cs.onSurface,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.2).sp,
-                maxLines = 1
-            )
-            Spacer(Modifier.height(3.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Automate Discord quests",
-                    color = cs.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Spacer(Modifier.width(8.dp))
-                Dot(cs.outline, 4)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "Earn orbs on schedule",
-                    color = cs.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-    }
-    }
-}
-
-@Composable
 private fun QuestProgressCard(
     modifier: Modifier,
     profile: Profile?,
@@ -816,7 +753,7 @@ private fun StatisticsCard(
                     value = history.size.toString(),
                     label = "Quests Done",
                     color = extra.cyan,
-                    icon = AppIcons.Play,
+                    icon = AppIcons.Quest,
                     modifier = Modifier.weight(1f).fillMaxSize()
                 )
             }
@@ -828,7 +765,7 @@ private fun StatisticsCard(
                     value = accountCount.toString(),
                     label = "Accounts",
                     color = extra.success,
-                    icon = AppIcons.CheckCircle,
+                    icon = AppIcons.Users,
                     modifier = Modifier.weight(1f).fillMaxSize()
                 )
                 StatTile(
@@ -853,15 +790,11 @@ internal fun rememberQuestShown(q: QuestProgress): Double {
             shown = if (q.status == "COMPLETED") q.target else q.current
             return@LaunchedEffect
         }
-        var last = withFrameNanos { it }
+        // Four updates a second is enough: the clock shows whole seconds and the bar animates between steps.
         while (true) {
-            val now = withFrameNanos { it }
-            val dt = (now - last) / 1_000_000_000.0
-            last = now
             val confirmed = q.current + (System.currentTimeMillis() - q.at) / 1000.0
-            shown += dt
-            shown += (confirmed - shown) * minOf(1.0, dt * 3)
-            shown = shown.coerceIn(0.0, if (q.target > 0) q.target else shown)
+            shown = confirmed.coerceIn(0.0, if (q.target > 0) q.target else maxOf(0.0, confirmed))
+            kotlinx.coroutines.delay(250)
         }
     }
     return shown

@@ -31,7 +31,13 @@ data class Settings(
     /** The lit rim around liquid glass panels. */
     val glassOutline: Boolean = true,
     /** Liquid glass as plain blur, with no colour tint. */
-    val glassBlurOnly: Boolean = false
+    val glassBlurOnly: Boolean = false,
+    /** Load wallpapers bigger than the screen at screen size. */
+    val optimizeWallpaper: Boolean = true,
+    /** Tint strength in percent for clear ("Remove tint") glass. */
+    val glassTint: Int = 16,
+    /** Takes the blur off too, when the tint is removed. */
+    val glassNoBlur: Boolean = false
 )
 
 /** The Discord account that is signed in. The token itself never leaves the encrypted store. */

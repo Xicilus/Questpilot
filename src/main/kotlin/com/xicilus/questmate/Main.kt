@@ -41,9 +41,7 @@ fun main() {
     ClientConfig.init(store)
     DeviceProfile.init(store)
     DiscordLocale.ipCountry = store.ipCountry
-    Connectivity.start()
     RunBus.restore(store.savedLog)
-    DesktopScheduler.start(store)
     Notifier.init()
 
     application {
@@ -90,6 +88,10 @@ fun main() {
             state = windowState,
             icon = painterResource("icon.png")
         ) {
+            // Moving backgrounds stop while there is no window to see them.
+            LaunchedEffect(visible, windowState.isMinimized) {
+                com.xicilus.questmate.ui.BackgroundPlayback.paused = !visible || windowState.isMinimized
+            }
             // Minimizing also goes to the tray.
             LaunchedEffect(windowState.isMinimized) {
                 if (windowState.isMinimized && toTray) {
@@ -98,6 +100,9 @@ fun main() {
                 }
             }
             LaunchedEffect(Unit) {
+                // Deferred until the first frame is up: neither blocks the window appearing.
+                Connectivity.start()
+                DesktopScheduler.start(store)
                 // Keep the window from being shrunk below the sidebar + dashboard layout minimum.
                 runCatching { window.minimumSize = Dimension(minW, minH) }
                 // Keep the saved log on disk in step with what the run produced (every 30 s).

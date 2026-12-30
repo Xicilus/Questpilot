@@ -19,12 +19,12 @@ object AppIcons {
         strokeIcon("Dashboard", "M4 3h5v8H4z", "M15 3h5v5h-5z", "M15 12h5v9h-5z", "M4 15h5v6H4z")
     }
     val Users: ImageVector by lazy {
-        strokeIcon(
+        filledIcon(
             "Users",
-            "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2",
-            "M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z",
-            "M22 21v-2a4 4 0 0 0-3-3.87",
-            "M16 3.13a4 4 0 0 1 0 7.75"
+            "M9 11.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
+            "M2 19.5c0-3.6 3.1-6 7-6s7 2.4 7 6c0 .8-.6 1.5-1.5 1.5h-11C2.6 21 2 20.3 2 19.5z",
+            "M16.5 11.5a3.25 3.25 0 1 0 0-6.5 3.25 3.25 0 0 0 0 6.5z",
+            "M17.5 21h3c.8 0 1.5-.6 1.5-1.4 0-3-2.2-5.4-5.2-5.9 1.3 1.3 2.2 3.2 2.2 5.3 0 .8-.2 1.4-.5 2z"
         )
     }
     val Activity: ImageVector by lazy {
@@ -80,10 +80,29 @@ object AppIcons {
         strokeIcon("CheckCircle", "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z", "m9 12 2 2 4-4")
     }
     val Clock: ImageVector by lazy {
-        strokeIcon("Clock", "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z", "M12 6v6l4 2")
+        // A stopwatch; the hand is cut out of the face.
+        filledIcon(
+            "Clock",
+            "M9.5 1.5h5a1 1 0 0 1 0 2h-5a1 1 0 0 1 0-2z",
+            "M12 5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z M11 8.5h2v5.6h-2z",
+            evenOdd = true
+        )
     }
     val Orb: ImageVector by lazy {
-        strokeIcon("Orb", "M6 3h12l4 6-10 13L2 9z", "M11 3 8 9l4 13 4-13-3-6", "M2 9h20")
+        // A sphere with a four-point sparkle cut out of it.
+        filledIcon(
+            "Orb",
+            "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M12 5.5l1.8 4.7 4.7 1.8-4.7 1.8-1.8 4.7-1.8-4.7-4.7-1.8 4.7-1.8z",
+            evenOdd = true
+        )
+    }
+    val Quest: ImageVector by lazy {
+        // A compass.
+        filledIcon(
+            "Quest",
+            "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M17 7l-3 7-7 3 3-7z M12 10.7a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6z",
+            evenOdd = true
+        )
     }
     val Bolt: ImageVector by lazy {
         filledIcon("Bolt", "M13 2 3 14h9l-1 8 10-12h-9l1-8z")
@@ -217,7 +236,7 @@ private fun strokeIcon(name: String, vararg paths: String, width: Float = 1.9f):
     return builder.build()
 }
 
-private fun filledIcon(name: String, vararg paths: String): ImageVector {
+private fun filledIcon(name: String, vararg paths: String, evenOdd: Boolean = false): ImageVector {
     val builder = ImageVector.Builder(
         name = name,
         defaultWidth = 24.dp,
@@ -228,7 +247,8 @@ private fun filledIcon(name: String, vararg paths: String): ImageVector {
     for (path in paths) {
         builder.addPath(
             pathData = PathParser().parsePathString(path).toNodes(),
-            fill = SolidColor(Color.Black)
+            fill = SolidColor(Color.Black),
+            pathFillType = if (evenOdd) androidx.compose.ui.graphics.PathFillType.EvenOdd else androidx.compose.ui.graphics.PathFillType.NonZero
         )
     }
     return builder.build()

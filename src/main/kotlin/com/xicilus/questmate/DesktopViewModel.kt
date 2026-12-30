@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.joinAll
 
 /** Plain view model for the desktop window: exposes the store's flows and runs blocking calls off the UI thread. */
 class DesktopViewModel(val store: Store) {
@@ -50,13 +51,15 @@ class DesktopViewModel(val store: Store) {
         // Refresh each account's Discord profile (avatar/name) in the background — accounts saved
         // before avatars existed pick theirs up here without needing a fresh sign-in.
         scope.launch {
-            for (account in store.accounts.value) {
-                val token = store.tokenFor(account.id) ?: continue
-                runCatching {
-                    val me = DiscordApi(token, InstallationId.get(store, token)).me()
-                    if (me != null) store.refreshAccount(account.id, me.username, me.avatar)
+            store.accounts.value.map { account ->
+                launch {
+                    val token = store.tokenFor(account.id) ?: return@launch
+                    runCatching {
+                        val me = DiscordApi(token, InstallationId.get(store, token)).me()
+                        if (me != null) store.refreshAccount(account.id, me.username, me.avatar)
+                    }
                 }
-            }
+            }.joinAll()
         }
     }
 

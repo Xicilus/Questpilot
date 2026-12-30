@@ -1,27 +1,18 @@
 ﻿package com.xicilus.questmate.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalDensity
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInVertically
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,7 +23,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -44,8 +34,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,11 +57,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -137,13 +121,18 @@ private fun MainShell(
     val update by vm.updateState.collectAsState()
     val settings by vm.settings.collectAsState()
     var showUpdates by remember { mutableStateOf(false) }
+    var planeRuns by remember { mutableStateOf(0) }
 
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
-    val glassImage = remember(settings.backgroundImage) { loadBackground(settings.backgroundImage) }
-    val glassGradient = gradientColors(settings.gradient)
-    val glass = if (settings.liquidGlass && (glassImage != null || glassGradient != null)) {
+    val frames = rememberBackground(settings.backgroundImage, settings.optimizeWallpaper)
+    // Glass needs something behind it: without a background of the user's own, use a soft accent gradient.
+    val backdrop = gradientColors(settings.gradient)
+        ?: if ((settings.liquidGlass || settings.frosted) && settings.backgroundImage == null) {
+            listOf(BrandViolet, BrandPurple, Color(0xFFEC4899))
+        } else null
+    val glass = if (settings.liquidGlass) {
         val dark = LocalExtra.current.isDark
-        GlassSource(glassImage, glassGradient, MaterialTheme.colorScheme.background, if (dark) 0.22f else 0f, rootSize, dark, settings.glassOutline, settings.glassBlurOnly)
+        GlassSource(frames, backdrop, MaterialTheme.colorScheme.background, if (dark) 0.22f else 0f, rootSize, dark, settings.glassOutline, settings.glassBlurOnly, settings.glassTint / 100f, settings.glassBlurOnly && settings.glassNoBlur)
     } else null
 
     // Light glass lets much more of the wallpaper through, so text is darker and fills are see-through.
@@ -167,13 +156,14 @@ private fun MainShell(
             .background(MaterialTheme.colorScheme.background)
     ) {
         // Liquid glass needs the background behind it sharp, so it replaces the frosted blur.
-        val frosted = settings.frosted && settings.backgroundImage != null && glass == null
+        val frosted = settings.frosted && glass == null
         QuestBackdrop(
             imagePath = settings.backgroundImage,
             // The blur behind the see-through cards and sidebar is what gives the frosted look.
             modifier = if (frosted) Modifier.matchParentSize().blur(22.dp) else Modifier.matchParentSize(),
-            gradient = gradientColors(settings.gradient),
-            glass = glass != null
+            gradient = backdrop,
+            glass = glass != null,
+            frames = frames
         )
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val expanded = maxWidth >= 1180.dp
@@ -185,13 +175,14 @@ private fun MainShell(
                     updateAvailable = update is UpdateState.Available,
                     onTab = onTab,
                     onAbout = onLicense,
+                    onEasterEgg = { planeRuns++ },
                     onCheckUpdates = {
                         vm.checkUpdates()
                         showUpdates = true
                     }
                 )
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    val gradient = gradientColors(settings.gradient)
+                    val gradient = backdrop
                     // Cards turn slightly see-through when there is a background to show.
                     val base = MaterialTheme.colorScheme
                     val colors = if (settings.backgroundImage != null || gradient != null) {
@@ -229,6 +220,8 @@ private fun MainShell(
                 }
             }
         }
+        // Easter egg: drawn last, so the plane flies over everything.
+        PlaneFlight(planeRuns)
     }
     }
     }
@@ -251,6 +244,7 @@ private fun Sidebar(
     updateAvailable: Boolean,
     onTab: (Tab) -> Unit,
     onAbout: () -> Unit,
+    onEasterEgg: () -> Unit,
     onCheckUpdates: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -260,7 +254,8 @@ private fun Sidebar(
     val sidebarBase = if (extra.isDark) Color(0xFF100E18) else Color(0xFFEBEDF1)
     val sidebarColor = when {
         s.backgroundImage != null -> sidebarBase.copy(alpha = if (s.frosted) 0.55f else 0.85f)
-        s.gradient != null -> sidebarBase.copy(alpha = 0.85f)
+        s.frosted && !s.liquidGlass -> sidebarBase.copy(alpha = 0.55f)
+        s.gradient != null || s.liquidGlass -> sidebarBase.copy(alpha = 0.85f)
         else -> sidebarBase
     }
 
@@ -294,7 +289,7 @@ private fun Sidebar(
                 .padding(top = 22.dp, bottom = 16.dp),
             horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally
         ) {
-            BrandHeader(expanded)
+            BrandHeader(expanded, onEasterEgg)
             Spacer(Modifier.height(if (expanded) 30.dp else 26.dp))
 
             // The outlined pill marking the current tab. Hold and drag to move it; it bounces into place.
@@ -303,6 +298,7 @@ private fun Sidebar(
             val step = with(LocalDensity.current) { 52.dp.toPx() }
             val half = with(LocalDensity.current) { 23.dp.toPx() }
             fun indexAt(y: Float) = ((y - half) / step).coerceIn(0f, (Tab.entries.size - 1).toFloat())
+            val dark = LocalExtra.current.isDark
 
             Column(
                 Modifier
@@ -319,9 +315,16 @@ private fun Sidebar(
                     .drawBehind {
                         val row = 46.dp.toPx()
                         val centre = Offset(size.width / 2f, slider.at * step + row / 2f)
+                        if (GLASS_PILL) drawGlassPill(slider, centre, Size(size.width, row), dark, vertical = true)
                         // Filled solid with the accent colour chosen in Settings.
-                        with(slider) { drawPill(centre, Size(size.width, row), BrandPurple, vertical = true) }
-                    },
+                        else with(slider) { drawPill(centre, Size(size.width, row), BrandPurple, vertical = true) }
+                    }
+                    .pillLens(
+                        slider,
+                        vertical = true,
+                        centreOf = { Offset(it.width / 2f, slider.at * step + 23.dp.toPx()) },
+                        baseOf = { Size(it.width, 46.dp.toPx()) }
+                    ),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Tab.entries.forEach { t ->
@@ -379,13 +382,29 @@ private fun Sidebar(
 }
 
 @Composable
-private fun BrandHeader(expanded: Boolean) {
+private fun BrandHeader(expanded: Boolean, onTripleClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    // Three clicks in a row, each within 0.6 s of the last.
+    var clicks by remember { mutableStateOf(0) }
+    var lastClick by remember { mutableStateOf(0L) }
     Row(
-        modifier = Modifier.padding(horizontal = if (expanded) 6.dp else 0.dp),
+        modifier = Modifier
+            .clickable(interactionSource = null, indication = null) {
+                val now = System.currentTimeMillis()
+                clicks = if (now - lastClick < 600) clicks + 1 else 1
+                lastClick = now
+                if (clicks == 3) {
+                    clicks = 0
+                    onTripleClick()
+                }
+            }
+            .padding(horizontal = if (expanded) 6.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        QuestPilotMark(42.dp, RoundedCornerShape(13.dp))
+        // The easter egg plane starts from here.
+        Box(Modifier.onGloballyPositioned { logoCentre = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f) }) {
+            QuestPilotMark(42.dp, RoundedCornerShape(13.dp))
+        }
         if (expanded) {
             Spacer(Modifier.width(12.dp))
             Column {
@@ -432,7 +451,7 @@ private fun SidebarItem(
         label = "navBg"
     )
     val contentColor by animateColorAsState(
-        targetValue = if (selected) Color.White else if (hovered) cs.onSurface else cs.onSurfaceVariant,
+        targetValue = if (selected) (if (GLASS_PILL) pillInk() else Color.White) else if (hovered) cs.onSurface else cs.onSurfaceVariant,
         animationSpec = tween(150),
         label = "navColor"
     )

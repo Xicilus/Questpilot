@@ -5,7 +5,7 @@
 }
 
 group = "com.xicilus.questmate"
-version = "3.0.1"
+version = "3.0.2"
 
 java {
     toolchain {
@@ -23,12 +23,13 @@ compose.desktop {
     application {
         mainClass = "com.xicilus.questmate.MainKt"
         nativeDistributions {
+            modules("jdk.unsupported")
             targetFormats = setOf(
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Exe,
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi
             )
             packageName = "QuestPilot"
-            packageVersion = "3.0.1"
+            packageVersion = "3.0.2"
             linux {
                 packageName = "questpilot"
                 iconFile.set(project.file("src/main/resources/icon.png"))
@@ -63,4 +64,17 @@ dependencies {
     // The ~160 MB natives bundle is NOT shipped in the installer: jcefmaven downloads it from
     // Maven Central on first run instead (keeps the installer small).
     implementation("me.friwi:jcefmaven:152.0.6")
+
+    // FFmpeg, for video backgrounds. Only the natives for the machine doing the build are bundled.
+    val os = System.getProperty("os.name").lowercase()
+    val ffmpegPlatform = when {
+        "win" in os -> "windows-x86_64"
+        "mac" in os -> if (System.getProperty("os.arch") == "aarch64") "macosx-arm64" else "macosx-x86_64"
+        else -> "linux-x86_64"
+    }
+    implementation("org.bytedeco:javacv:1.5.11") { isTransitive = false }
+    implementation("org.bytedeco:javacpp:1.5.11")
+    implementation("org.bytedeco:javacpp:1.5.11:$ffmpegPlatform")
+    implementation("org.bytedeco:ffmpeg:7.1-1.5.11")
+    implementation("org.bytedeco:ffmpeg:7.1-1.5.11:$ffmpegPlatform")
 }

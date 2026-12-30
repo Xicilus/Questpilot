@@ -32,15 +32,20 @@ import org.jetbrains.skia.RuntimeShaderBuilder
 
 /** What sits behind the panels, so each glass panel can redraw its own slice of it. */
 data class GlassSource(
-    val image: ImageBitmap?,
+    /** Read while drawing, so a moving background only redraws the glass. */
+    val image: State<ImageBitmap?>?,
     val gradient: List<Color>?,
     val base: Color,
     val dim: Float,
     val rootSize: IntSize,
     val dark: Boolean,
     val outline: Boolean,
-    /** Plain blur: no tint, dim, shine or bending. */
-    val blurOnly: Boolean = false
+    /** Tint removed: the usual blur and bending, with no dim or shine and an adjustable shade. */
+    val blurOnly: Boolean = false,
+    /** How dark (or light) clear glass is shaded, 0 to 1. */
+    val clearTint: Float = 0.16f,
+    /** Skips the blur, leaving only the bending. */
+    val noBlur: Boolean = false
 )
 
 val LocalGlass = staticCompositionLocalOf<GlassSource?> { null }
@@ -54,12 +59,6 @@ const val GlassGradientMix = 0.45f
 @Composable
 fun glassShape(normal: Shape): Shape =
     if (LocalGlass.current != null) RoundedCornerShape(GlassCorner) else normal
-
-fun loadBackground(path: String?): ImageBitmap? = path?.let {
-    runCatching {
-        org.jetbrains.skia.Image.makeFromEncoded(java.io.File(it).readBytes()).toComposeImageBitmap()
-    }.getOrNull()
-}
 
 private const val RoundedRectSdf = """
 float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
@@ -162,10 +161,11 @@ fun GlassBackdrop(modifier: Modifier, corner: Dp, origin: Offset? = null) {
         Canvas(
             Modifier.fillMaxSize().graphicsLayer {
                 clip = true
-                val sigma = if (source.blurOnly) 7.dp.toPx() else 4.dp.toPx()
-                val blur = ImageFilter.makeBlur(sigma, sigma, FilterTileMode.CLAMP)
+                // The blur stays unless "Remove blur" is on.
+                val sigma = 4.dp.toPx()
+                val blur = if (source.noBlur) null else ImageFilter.makeBlur(sigma, sigma, FilterTileMode.CLAMP)
                 val effect = LensEffect
-                val filter = if (source.blurOnly || effect == null || size.width < 1f || size.height < 1f) blur else {
+                val filter = if (effect == null || size.width < 1f || size.height < 1f) blur else {
                     val half = size.minDimension / 2f
                     val builder = RuntimeShaderBuilder(effect)
                     builder.uniform("size", size.width, size.height)
@@ -174,7 +174,7 @@ fun GlassBackdrop(modifier: Modifier, corner: Dp, origin: Offset? = null) {
                     builder.uniform("amount", minOf(48.dp.toPx(), half))
                     ImageFilter.makeRuntimeShader(builder, "content", blur)
                 }
-                renderEffect = filter.asComposeRenderEffect()
+                renderEffect = filter?.asComposeRenderEffect()
             }
         ) {
             val root = Size(source.rootSize.width.toFloat(), source.rootSize.height.toFloat())
@@ -182,7 +182,7 @@ fun GlassBackdrop(modifier: Modifier, corner: Dp, origin: Offset? = null) {
             val at = origin ?: position
             translate(-at.x, -at.y) {
                 drawRect(source.base, size = root)
-                val image = source.image
+                val image = source.image?.value
                 if (image != null) {
                     // Same centre crop as the real background, so the two line up.
                     val scale = maxOf(root.width / image.width, root.height / image.height)
@@ -190,7 +190,8 @@ fun GlassBackdrop(modifier: Modifier, corner: Dp, origin: Offset? = null) {
                         translate((root.width - image.width * scale) / 2f, (root.height - image.height * scale) / 2f)
                         scale(scale, scale, Offset.Zero)
                     }) { drawImage(image) }
-                    if (!source.blurOnly) drawRect(source.base.copy(alpha = source.dim), size = root)
+                    // Neutral black: dimming with the theme's background colour turns the glass purple.
+                    if (!source.blurOnly) drawRect(Color.Black.copy(alpha = source.dim), size = root)
                 } else if (source.gradient != null) {
                     drawRect(
                         Brush.linearGradient(
@@ -206,10 +207,10 @@ fun GlassBackdrop(modifier: Modifier, corner: Dp, origin: Offset? = null) {
         // Tint for legibility, then the lit rim unless the outline is switched off.
         Canvas(Modifier.fillMaxSize()) {
             val px = minOf(corner.toPx(), size.minDimension / 2f)
-            val tint = if (source.dark) source.base.copy(alpha = 0.38f) else Color.White.copy(alpha = 0.22f)
-            // Blur only still follows the theme, with a shade that has no colour of its own.
-            val plain = if (source.dark) Color.Black.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.30f)
-            drawRoundRect(if (source.blurOnly) plain else tint, cornerRadius = CornerRadius(px))
+            val tint = if (source.dark) Color.Black.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.22f)
+            // With the tint removed the user chooses how much shade stays.
+            val soft = (if (source.dark) Color.Black else Color.White).copy(alpha = source.clearTint)
+            drawRoundRect(if (source.blurOnly) soft else tint, cornerRadius = CornerRadius(px))
             if (!source.dark && !source.blurOnly) {
                 // A soft shine across the top, so the pane reads as glass.
                 drawRoundRect(

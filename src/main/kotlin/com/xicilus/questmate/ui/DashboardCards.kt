@@ -120,7 +120,9 @@ fun AccountsCard(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .weight(1f)
+                            // Shares the space when the card is full, but never grows into a giant pill.
+                            .weight(1f, fill = false)
+                            .height(60.dp)
                             .liquid(PillShape)
                             .clip(PillShape)
                             .background(if (isSelected) BrandPurple.copy(alpha = 0.10f) else Color.Transparent)
